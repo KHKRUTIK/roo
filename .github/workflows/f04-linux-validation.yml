@@ -65,10 +65,6 @@ jobs:
           SLACK_SIGNING_SECRET: test
           OPENAI_API_KEY: test
           FOUNDER_TOOLS_LINK_ORIGINS: https://mlai.au
-          MLAI_BACKEND_URL: http://127.0.0.1:9
-          ROO_API_KEY: test
-          MLAI_API_KEY: test
-          INTERNAL_API_KEY: test
         run: |
           set -euo pipefail
           # This harness executes callback branches offline and mocks Slack/backend operations.

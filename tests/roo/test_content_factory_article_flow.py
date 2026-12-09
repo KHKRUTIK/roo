@@ -1912,8 +1912,8 @@ def test_article_provide_topic_action_updates_message(monkeypatch):
         lambda: SimpleNamespace(
             skills=[],
             get_thread_context=lambda channel_id, thread_ts: {
-                "requested_by_slack_user_id": "U0STALE999",
-                "effective_slack_user_id": "U0STALE999",
+                "requested_by_slack_user_id": "U05QPB483K9",
+                "effective_slack_user_id": "U05QPB483K9",
             },
         ),
     )
@@ -3690,6 +3690,16 @@ def test_confirm_topic_action_routes_delegated_confirmation_to_effective_user(mo
         ),
     )
     monkeypatch.setattr(backend_module, "MLAIBackendClient", FakeConfirmClient)
+    monkeypatch.setattr(
+        main_module,
+        "get_agent",
+        lambda: SimpleNamespace(
+            get_thread_context=lambda channel_id, thread_ts: {
+                "requested_by_slack_user_id": "U05QPB483K9",
+                "effective_slack_user_id": "U0AQV5X9G0J",
+            },
+        ),
+    )
     monkeypatch.setattr(main_module, "_remember_content_thread_context", lambda *args, **kwargs: None)
 
     payload = {

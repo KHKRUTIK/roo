@@ -550,7 +550,7 @@ async def test_exact_requirements_button_reaches_article_generation_after_schema
     await pending_tasks.pop()
 
     assert len(generation_calls) == 1
-    resumed_params = generation_calls[0][0][3]
+    resumed_params = generation_calls[0][0][2]
     assert resumed_params["action"] == "write"
     assert resumed_params["domain"] == "woofya.com.au"
     assert resumed_params["confirmed"] is True

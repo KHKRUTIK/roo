@@ -82,3 +82,9 @@ jobs:
           # Keep request actor and router wiring checks independent of those stubs.
           python -m pytest ../tests/roo/test_backend_identity.py -q
           python -m pytest ../tests/roo/test_agent_router_v2_wiring.py -q
+          python -m pytest ../tests/roo/test_router_v2.py -q
+          python -m pytest ../tests/roo/test_prompt_trust_boundaries.py -q
+          python -m pytest ../tests/roo/test_bridge_mentions.py -q
+          python -m pytest ../tests/roo/test_chat_dm_routing.py -q
+          python -m pytest ../tests/roo/test_internal_mentions.py -q
+          python -m pytest ../tests/roo/test_meeting_room_actions.py -q -k test_shutdown_drain_waits_for_retained_action

@@ -386,11 +386,29 @@ def _patch_content_factory(monkeypatch):
             },
         ),
     )
-    monkeypatch.setattr(
-        main_module,
-        "get_slack_receipt_store",
-        lambda path: SimpleNamespace(claim=lambda *args, **kwargs: True),
-    )
+    class FakeReceiptStore:
+        """Model fenced receipt claims, including duplicate suppression."""
+
+        def __init__(self):
+            self.claims = {}
+            self.next_token = 1735689600.0
+
+        def claim_lease(self, fingerprint, *, lease_seconds):
+            if fingerprint in self.claims:
+                return None
+            token = self.next_token
+            self.next_token += 1.0
+            self.claims[fingerprint] = token
+            return token
+
+        def release(self, fingerprint, *, claim_token):
+            if self.claims.get(fingerprint) != claim_token:
+                return False
+            del self.claims[fingerprint]
+            return True
+
+    receipt_store = FakeReceiptStore()
+    monkeypatch.setattr(main_module, "get_slack_receipt_store", lambda path: receipt_store)
     monkeypatch.setattr(backend_module, "MLAIBackendClient", FakeContentFactoryClient)
 
 
@@ -3593,6 +3611,7 @@ async def test_publish_content_pr_action_updates_message_and_resumes_publish_flo
     updated_messages = []
 
     async def fake_handle_mention(event, *, callback_context=None):
+        callback_context.publish_submission.submitted = True
         resumed_events.append({
             **event,
             "callback_context": callback_context,
@@ -3747,6 +3766,7 @@ async def test_publish_action_acknowledges_before_slow_verification_and_deduplic
 
     async def fake_handle_mention(event, *, callback_context=None):
         events.append("publish_scheduled")
+        callback_context.publish_submission.submitted = True
         resumed.append((event, callback_context))
 
     monkeypatch.setattr(main_module, "_handle_mention", fake_handle_mention)
@@ -3785,8 +3805,7 @@ async def test_publish_action_acknowledges_before_slow_verification_and_deduplic
 
     release.set()
     await slack_action_tasks.drain(timeout_seconds=1)
-    assert events == ["verify_started", "verify_finished", "remember", "update"]
-    assert events[-1] == "publish_scheduled"
+    assert events == ["verify_started", "verify_finished", "remember", "update", "publish_scheduled"]
     assert len(resumed) == 1
 
 

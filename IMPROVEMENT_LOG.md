@@ -4,25 +4,21 @@ A short record of repository cleanup, testing, security, and delivery changes.
 Each entry states what changed and how it was checked. Findings without fixes
 are labelled as such.
 
-## 2026-12-09
+## 2026-12-11
 
-- F04 / PR #368: verify publishing source jobs through the backend thread
-  resolver using the checked requester and signed Slack location before
-  remembering callback state, updating messages or scheduling publishing.
-  Reject conflicting identities, mismatched jobs and unavailable/incomplete
-  verification. Preserve saved delegation separately from strict model
-  arguments; resolve source bundles independently of cached child publish runs.
-  Recheck source ownership at execution, including model-supplied job IDs and
-  reconnect handoffs. Existing Slack signature, replay and surface gates remain.
-  Offline Windows Python 3.14 validation: 348 distinct tests passed, including
-  45 focused callback/schema/delegation/publishing/reconnect checks that execute
-  the real callback branches without importing application startup. Fifty test
-  failures were caused by the existing Unix-only `fcntl` import (one invoice
-  test and 49 price-consent/Chat tests); article-flow and Slack/surface security
-  modules also could not collect for that reason. No fake Unix modules were
-  installed. Python 3.11 grammar/compile checks and `git diff --check` passed.
-  Full Linux integration validation is still required. No live services,
-  publishing, migrations, commits or pushes were performed.
+- Content Factory confirmation preserves its declared action through routing.
+  Publish clicks now keep verification and execution in one tracked task, release
+  fenced reservations after known pre-submission failures, and retain them after
+  ambiguous submissions. Content Factory now signals workflow establishment
+  through its structured executor result before Roo rebinds saved identity;
+  unavailable responses, failed validation and callbacks do not rebind it.
+  Locally built article-direction and repeat-scan buttons now bind the new
+  owner only after confirmed Slack delivery; backend-created jobs retain
+  ownership even when notification fails. Chat's optional Slack reply follows
+  the same delivery boundary. Offline callback, router and Chat tests cover
+  stale confirmations, delegated identities and a complete publish retry
+  through the agent and executor; Linux article-flow coverage remains to be
+  rerun.
 
 ## 2026-12-07
 

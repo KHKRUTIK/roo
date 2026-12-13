@@ -453,6 +453,8 @@ async def test_requirements_prompt_serializes_original_request_for_resume(monkey
 
 @pytest.mark.asyncio
 async def test_exact_requirements_button_reaches_article_generation_after_schema_validation(monkeypatch):
+    from roo.agent import RooAgent
+    from roo.router import RouteDecision
     from roo.skills.contracts import ContentFactoryCallbackContext
     from roo.skills.executors.content_factory import ContentFactoryExecutor
     from roo.skills.loader import load_skill_from_directory
@@ -495,14 +497,23 @@ async def test_exact_requirements_button_reaches_article_generation_after_schema
         import_client=False,
     )
     assert skill is not None
-    monkeypatch.setattr(
-        main_module,
-        "get_agent",
-        lambda: SimpleNamespace(
-            skills=[skill],
-            get_thread_context=lambda *args: saved_identity,
-        ),
+    agent = object.__new__(RooAgent)
+    agent.skills = [skill]
+    agent._thread_skill_context = {}
+    agent._surface = "public"
+    agent.remember_thread_context(
+        "content-factory", "C123", "111.222", workflow="write",
+        **saved_identity,
     )
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
+
+    async def disagreeing_route(self, text, thread_history, channel_id, thread_ts,
+                                event_files=None, *, request_context=None):
+        return RouteDecision(skill="content-factory", action="scan", params={"domain": "woofya.com.au"})
+
+    monkeypatch.setattr(RooAgent, "_route_v2", disagreeing_route)
+    monkeypatch.setattr("roo.agent.get_thread_messages", lambda *args: [])
+    monkeypatch.setattr("roo.slack_client.get_bot_user_id", lambda: "UROO_TEST")
 
     async def reach_generation(self, *args, **kwargs):
         generation_calls.append((args, kwargs))
@@ -510,21 +521,19 @@ async def test_exact_requirements_button_reaches_article_generation_after_schema
 
     monkeypatch.setattr(ContentFactoryExecutor, "_execute_content_factory", reach_generation)
     coordinator = SkillExecutor(executors={"content-factory": ContentFactoryExecutor()})
+    agent.skill_executor = coordinator
 
     async def resume_with_production_executor(event, *, callback_context=None):
         assert isinstance(callback_context, ContentFactoryCallbackContext)
-        result = await coordinator.execute(
-            skill=skill,
+        result = await agent.handle_mention(
             text=event["text"],
             user_id=event["user"],
             channel_id=event["channel"],
             thread_ts=event["thread_ts"],
-            # The router selects write from the original confirmed text; the
-            # button's action key is intentionally not forwarded as an override.
-            param_overrides={"action": "write", **event["param_overrides"]},
+            param_overrides=event["param_overrides"],
             callback_context=callback_context,
         )
-        assert result.success, result.error
+        assert result["skill_used"] == "content-factory"
 
     monkeypatch.setattr(main_module, "_handle_mention", resume_with_production_executor)
     monkeypatch.setattr(asyncio, "create_task", lambda coro: pending_tasks.append(coro))
@@ -1257,7 +1266,10 @@ async def test_execute_passes_param_overrides_to_handlers(monkeypatch):
     captured_params = {}
 
     async def fake_content_factory(skill, text, params, user_id, channel_id, thread_ts, thread_history=None,
-                                   *, request_context=None):
+                                   *, request_context=None, publish_submission=None,
+                                   workflow_establishment=None):
+        assert publish_submission is None
+        assert workflow_establishment == {}
         captured_params.update(params)
         return "ok"
 
@@ -4446,11 +4458,13 @@ def test_confirm_content_factory_action_without_context_prompts_to_resend(monkey
 @pytest.mark.asyncio
 async def test_executor_surfaces_price_confirmation_without_reporting_a_started_run(monkeypatch):
     _patch_content_factory(monkeypatch)
-    card = {"status": "awaiting_price_confirmation", "message": "Confirm 12 Roo points", "blocks": []}
+    card = {"status": "awaiting_price_confirmation", "message": "Confirm 12 Roo points", "blocks": [],
+            "workflow_confirmation_pending": True}
     FakeContentFactoryClient.trigger_article_generation_result = card
     result = await SkillExecutor()._execute_content_factory(
         skill=None, text="write about AI", params={"domain": "mlai.au", "topic": "AI"},
         user_id="U05QPB483K9", channel_id=None, thread_ts=None,
     )
-    assert result == card
+    assert result == {key: value for key, value in card.items()
+                      if key != "workflow_confirmation_pending"}
     assert "content_factory_progress_job_id" not in result.get("data", {})

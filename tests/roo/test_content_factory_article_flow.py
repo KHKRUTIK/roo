@@ -3698,25 +3698,27 @@ async def test_publish_content_pr_action_updates_message_and_resumes_publish_flo
     assert remembered_context == [
         ("C123", "111.222", "birdpsychology.com.au", "publish_pr", "job-content-123")
     ]
-    assert resumed_events == [
-        {
-            "user": "U05QPB483K9",
-            "text": "publish this article as a PR",
-            "channel": "C123",
-            "thread_ts": "111.222",
-            "param_overrides": {
-                "action": "publish_pr",
-                "domain": "birdpsychology.com.au",
-            },
-            "callback_context": ContentFactoryCallbackContext(
-                requester_id="U05QPB483K9",
-                channel_id="C123",
-                thread_ts="111.222",
-                job_id="job-content-123",
-                effective_slack_user_id="U05QPB483K9",
-            ),
-        }
-    ]
+    assert len(resumed_events) == 1
+    resumed_event = resumed_events[0]
+    assert {key: value for key, value in resumed_event.items() if key != "callback_context"} == {
+        "user": "U05QPB483K9",
+        "text": "publish this article as a PR",
+        "channel": "C123",
+        "thread_ts": "111.222",
+        "param_overrides": {
+            "action": "publish_pr",
+            "domain": "birdpsychology.com.au",
+        },
+    }
+    callback_context = resumed_event["callback_context"]
+    assert isinstance(callback_context, ContentFactoryCallbackContext)
+    assert callback_context.requester_id == "U05QPB483K9"
+    assert callback_context.channel_id == "C123"
+    assert callback_context.thread_ts == "111.222"
+    assert callback_context.job_id == "job-content-123"
+    assert callback_context.effective_slack_user_id == "U05QPB483K9"
+    assert callback_context.publish_submission is not None
+    assert callback_context.publish_submission.submitted is True
     assert len(updated_messages) == 1
     updated_blocks = updated_messages[0]["blocks"]
     assert all(block.get("block_id") != "content_ready_publish_actions" for block in updated_blocks)
@@ -3805,7 +3807,7 @@ async def test_publish_action_acknowledges_before_slow_verification_and_deduplic
 
     release.set()
     await slack_action_tasks.drain(timeout_seconds=1)
-    assert events == ["verify_started", "verify_finished", "remember", "update", "publish_scheduled"]
+    assert events == ["verify_started", "verify_finished", "remember", "publish_scheduled", "update"]
     assert len(resumed) == 1
 
 

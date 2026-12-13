@@ -2116,13 +2116,6 @@ def test_article_research_best_action_triggers_backend_with_client_request_id(mo
     async def fake_watchdog(job_id):
         scheduled_job_ids.append(job_id)
 
-    def capture_task(coro):
-        try:
-            coro.send(None)
-        except StopIteration:
-            pass
-        return SimpleNamespace(cancel=lambda: None)
-
     monkeypatch.setattr(
         main_module,
         "get_settings",
@@ -2157,7 +2150,7 @@ def test_article_research_best_action_triggers_backend_with_client_request_id(mo
     )
     monkeypatch.setattr(main_module, "_watch_content_factory_quiet_run", fake_watchdog)
     monkeypatch.setattr(main_module, "post_message", lambda *args, **kwargs: posted_messages.append((args, kwargs)))
-    monkeypatch.setattr(asyncio, "create_task", capture_task)
+    monkeypatch.setattr(main_module, "start_slack_action", asyncio.create_task)
 
     payload = {
         "user": {"id": "U05QPB483K9"},
@@ -3593,17 +3586,11 @@ def test_confirm_content_factory_action_resumes_original_request(monkeypatch):
     ]
 
 
-def test_publish_content_pr_action_updates_message_and_resumes_publish_flow(monkeypatch):
+@pytest.mark.asyncio
+async def test_publish_content_pr_action_updates_message_and_resumes_publish_flow(monkeypatch):
     resumed_events = []
     remembered_context = []
     updated_messages = []
-
-    def capture_task(coro):
-        try:
-            coro.send(None)
-        except StopIteration:
-            pass
-        return SimpleNamespace(cancel=lambda: None)
 
     async def fake_handle_mention(event, *, callback_context=None):
         resumed_events.append({
@@ -3612,7 +3599,8 @@ def test_publish_content_pr_action_updates_message_and_resumes_publish_flow(monk
         })
 
     monkeypatch.setattr(main_module, "_handle_mention", fake_handle_mention)
-    monkeypatch.setattr(asyncio, "create_task", capture_task)
+    from roo import slack_action_tasks
+    monkeypatch.setattr(main_module, "start_slack_action", slack_action_tasks.start)
     monkeypatch.setattr(
         main_module,
         "_remember_content_thread_context",
@@ -3684,7 +3672,8 @@ def test_publish_content_pr_action_updates_message_and_resumes_publish_flow(monk
         async def form(self):
             return {"payload": json.dumps(payload)}
 
-    response = asyncio.run(main_module.slack_actions(FakeRequest()))
+    response = await main_module.slack_actions(FakeRequest())
+    await slack_action_tasks.drain(timeout_seconds=1)
 
     assert response.status_code == 200
     assert remembered_context == [
@@ -3725,7 +3714,7 @@ async def test_publish_action_acknowledges_before_slow_verification_and_deduplic
     _patch_content_factory(monkeypatch)
     started = asyncio.Event()
     release = asyncio.Event()
-    events, pending_tasks, resumed, remembered, updated = [], [], [], [], []
+    events, resumed, remembered, updated = [], [], [], []
     FakeContentFactoryClient.resolve_content_thread_result = {
         "resolution": "ready", "job_id": "job-content-123",
         "domain": "birdpsychology.com.au",
@@ -3761,7 +3750,8 @@ async def test_publish_action_acknowledges_before_slow_verification_and_deduplic
         resumed.append((event, callback_context))
 
     monkeypatch.setattr(main_module, "_handle_mention", fake_handle_mention)
-    monkeypatch.setattr(asyncio, "create_task", lambda coro: pending_tasks.append(coro))
+    from roo import slack_action_tasks
+    monkeypatch.setattr(main_module, "start_slack_action", slack_action_tasks.start)
     payload = {
         "user": {"id": "U05QPB483K9"},
         "channel": {"id": "C123"},
@@ -3782,23 +3772,20 @@ async def test_publish_action_acknowledges_before_slow_verification_and_deduplic
 
     response = await main_module.slack_actions(FakeRequest())
     assert response.status_code == 200
-    assert pending_tasks and events == []
+    assert events == []
     assert not remembered and not updated and not resumed
 
-    background = asyncio.ensure_future(pending_tasks.pop())
     await started.wait()
     assert events == ["verify_started"]
     assert not remembered and not updated and not resumed
 
     duplicate = await main_module.slack_actions(FakeRequest(duplicate=True))
     assert duplicate.status_code == 200
-    assert not pending_tasks and events == ["verify_started"]
+    assert events == ["verify_started"]
 
     release.set()
-    await background
+    await slack_action_tasks.drain(timeout_seconds=1)
     assert events == ["verify_started", "verify_finished", "remember", "update"]
-    assert len(pending_tasks) == 1
-    await pending_tasks.pop()
     assert events[-1] == "publish_scheduled"
     assert len(resumed) == 1
 

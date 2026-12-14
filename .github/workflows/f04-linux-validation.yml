@@ -8,6 +8,14 @@ on:
         required: true
         type: string
         default: validation/f04-linux
+      test_mode:
+        description: Run the focused signed delegation regression or the full suite
+        required: true
+        type: choice
+        options:
+          - full
+          - focused
+        default: full
 
 permissions:
   contents: read
@@ -56,7 +64,22 @@ jobs:
       - name: Install Roo requirements
         run: python -m pip install -r roo-standalone/requirements.txt
 
+      - name: Run focused signed delegation regression
+        if: ${{ inputs.test_mode == 'focused' }}
+        working-directory: roo-standalone
+        env:
+          DEBUG: "false"
+          PYTHONUTF8: "1"
+          SLACK_BOT_TOKEN: test
+          SLACK_SIGNING_SECRET: test
+          OPENAI_API_KEY: test
+          FOUNDER_TOOLS_LINK_ORIGINS: https://mlai.au
+        run: |
+          set -euo pipefail
+          python -m pytest ../tests/roo/test_content_factory_article_flow.py::test_signed_delegated_confirmation_survives_intervening_skill_route -q
+
       - name: Run F04 and related offline regressions
+        if: ${{ inputs.test_mode == 'full' }}
         working-directory: roo-standalone
         env:
           DEBUG: "false"

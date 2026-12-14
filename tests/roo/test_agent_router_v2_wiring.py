@@ -575,6 +575,9 @@ def test_article_direction_owner_changes_only_after_delivery(monkeypatch, delive
                     if getattr(node, "name", None) == "_handle_mention_with_context")
     namespace = {
         "__name__": "roo._mention_delivery_test", "__package__": "roo",
+        # These synthetic Slack events have no verified Community-room context.
+        "_community_room": lambda settings, event: None,
+        "asyncio": asyncio,
         "get_agent": lambda: agent,
         "get_settings": lambda: SimpleNamespace(ROO_SURFACE="public"),
         "_maybe_handle_manual_jobs_trigger": AsyncMock(return_value=False),

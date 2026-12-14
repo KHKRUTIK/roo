@@ -468,6 +468,8 @@ async def test_real_publish_handoff_retries_after_second_verification_failure(
     mention = next(node for node in tree.body
                    if getattr(node, "name", None) == "_handle_mention_with_context")
     namespace = callback.code.dispatch.__globals__
+    # This synthetic Slack event has no verified Community-room context.
+    namespace["_community_room"] = lambda settings, event: None
     exec(compile(ast.fix_missing_locations(ast.Module(body=[mention], type_ignores=[])),
                  str(MAIN), "exec"), namespace)
 

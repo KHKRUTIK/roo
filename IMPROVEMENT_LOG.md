@@ -4,14 +4,69 @@ A short record of repository cleanup, testing, security, and delivery changes.
 Each entry states what changed and how it was checked. Findings without fixes
 are labelled as such.
 
+## 2026-12-14
+
+- Set the isolated GPT-5.4 mini worker's reasoning effort to `none`. A
+  synthetic provider check reproduced the HTTP 400 with `medium` and
+  returned a tool choice with `none`. Covered the generated task config
+  and the existing defaults for other models.
+
+- Enabled explicit per-channel Hermes rollout checks for a joined workspace.
+  Verified channel isolation, bot membership loss, duplicate IDs, throttled
+  readiness probes and public acknowledgement suppression with offline doubles.
+
+- Used the four read tools directly in an isolated Hermes worker. With a
+  synthetic broker and model the thread read took two model requests
+  instead of three. Live provider acceptance remains unverified.
+
+- Require a healthy Hermes broker before worker polls. Added six broker
+  failure cases and a disposable Docker check for the broker and ACP startup.
+
+- Added independent single-channel Hermes admission alongside public
+  conversations. Tested mismatched grants, worker outages, credential
+  removal and the fixed read-only readiness endpoint with synthetic data.
+- Made Points Flex compatible with the original table without an automatic
+  upgrade. Verified concurrent claims, retries, thread conflicts, deletion,
+  expiry and write failures on disposable fixtures with unchanged SQLite
+  schema versions and existing shares.
+- Scoped the Community Roo reader, style and reply policy to verified rooms.
+  Added a single-channel public release setting, a separate joined-public
+  setting, rollback to off and read-only checks for older database layouts.
+  Tested the rollout settings, isolation and synthetic Slack replies offline.
+- Checked current channel access before using history and rechecked the
+  question before sending a conversational answer. A failed preflight now
+  restores the previous checkout and image without restarting live services.
+  Added tests for withdrawn access, changed triggers, rollback and aggregate
+  diagnostics that keep raw Slack logs out of public release runs.
+
 ## 2026-12-13
+
+- Shared one anchored Slack context across the classifier and answer. Added
+  scoped room history, multi-speaker follow-ups, native public Chat callbacks,
+  and separate private Hermes task admission. [Verification and limits](docs/community-conversations.md)
+  include replay, late edits, interrupted deliveries, and a synthetic week.
+  No production switch, database schema or membership changed.
+
+- Removed stock replies from room banter. A model can write a line from
+  recent public context and a second pass can veto it. Admin and sensitive
+  contexts get plain handling. [Replayed 24 synthetic conversations](tests/evals/community/)
+  with recorded responses and checked the writer and editor offline.
+- [Reviewed Community Roo](docs/community-roo-cloud-review.md) and added opt-in
+  humour, per-request chat model selection and distinct bot speaker labels.
+  Tested real routing and request construction with mocked transports.
+- Bound room decisions to fresh evidence and added local draft reservations,
+  durable revocation, registration watches and private help reminders. Offline
+  checks cover concurrent access, restarts, pagination, changed audiences and
+  late replies. No background listener, inference trial or delivery enabled.
 
 - Delegated Content Factory callbacks now derive runtime identity from the
   authenticated callback context after saved-workflow ownership checks, so an
   intervening routing hint cannot drop it. Chat confirmation delivery now runs
   in a worker thread and binds ownership only after Slack confirms delivery.
-  Windows regressions pass; the full signed article-flow regression remains to
-  be run on Linux because its application import requires `fcntl`.
+  Windows regressions passed. Focused Linux run #14 passed (1 test); full Linux
+  run #15 passed (639 tests, 0 failed). Both ran against pre-merge validation
+  snapshot `b6ec7698b883e67fd956222fd516e8d9fb78e9fa` and do not validate this
+  upstream merge.
 
 ## 2026-12-11
 

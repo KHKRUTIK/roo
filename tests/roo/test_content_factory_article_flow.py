@@ -617,7 +617,8 @@ async def test_signed_delegated_confirmation_survives_intervening_skill_route(mo
     monkeypatch.setattr(main_module, "_maybe_attach_content_factory_progress", lambda *args, **kwargs: asyncio.sleep(0))
     monkeypatch.setattr(main_module, "post_message", lambda **kwargs: {"ok": True, "ts": "333.444"})
     monkeypatch.setattr(main_module, "slack_destination_type", lambda channel: "channel")
-    monkeypatch.setattr("roo.agent.get_settings", _on_settings)
+    agent_settings = SimpleNamespace(ROUTER_V2="on", ROUTER_MODEL="test-model")
+    monkeypatch.setattr("roo.agent.get_settings", lambda: agent_settings)
     monkeypatch.setattr("roo.agent.get_thread_messages", lambda *args: [])
     monkeypatch.setattr("roo.slack_client.get_bot_user_id", lambda: "UROO_TEST")
 

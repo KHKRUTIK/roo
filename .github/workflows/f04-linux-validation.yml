@@ -111,3 +111,44 @@ jobs:
           python -m pytest ../tests/roo/test_chat_dm_routing.py -q
           python -m pytest ../tests/roo/test_internal_mentions.py -q
           python -m pytest ../tests/roo/test_meeting_room_actions.py -q -k test_shutdown_drain_waits_for_retained_action
+          # Community Roo and Hermes offline regressions; each module gets a fresh process.
+          python -m pytest ../tests/roo/test_community_chat_trial.py -q
+          python -m pytest ../tests/roo/test_community_thread_history.py -q
+          python -m pytest ../tests/roo/test_conversation_snapshot.py -q
+          python -m pytest ../tests/roo/test_room_integration.py -q
+          python -m pytest ../tests/roo/test_contextual_addressing.py -q
+          python -m pytest ../tests/roo/test_conversation_replies.py -q
+          python -m pytest ../tests/roo/test_points_flex.py -q
+          python -m pytest ../tests/roo/test_thread_awards.py -q
+          python -m pytest ../tests/roo/test_points_confirmation_delivery.py -q
+          python -m pytest ../tests/roo/test_chat_points_awards.py -q
+          python -m pytest ../tests/roo/test_slack_award_results.py -q
+          python -m pytest ../tests/roo/test_points_claims.py -q
+          python -m pytest ../tests/roo/test_points_requests.py -q
+          python -m pytest ../tests/roo/test_points_admin_authorization.py -q
+          python -m pytest ../tests/roo/test_boost_intent.py -q
+          python -m pytest ../tests/roo/test_boost_moderation.py -q
+          # Run all Community Roo and Hermes unit modules separately to avoid import-stub leakage.
+          python -m pytest ../tests/community/test_backfill.py -q
+          python -m pytest ../tests/community/test_banter.py -q
+          python -m pytest ../tests/community/test_citations.py -q
+          python -m pytest ../tests/community/test_feedback.py -q
+          python -m pytest ../tests/community/test_followup.py -q
+          python -m pytest ../tests/community/test_hermes_admission.py -q
+          python -m pytest ../tests/community/test_hermes_network.py -q
+          python -m pytest ../tests/community/test_hermes_packaging.py -q
+          python -m pytest ../tests/community/test_hermes_quota.py -q
+          python -m pytest ../tests/community/test_hermes_runner.py -q
+          python -m pytest ../tests/community/test_hermes_storage.py -q
+          python -m pytest ../tests/community/test_hermes_worker.py -q
+          python -m pytest ../tests/community/test_history.py -q
+          python -m pytest ../tests/community/test_inbox.py -q
+          python -m pytest ../tests/community/test_intake.py -q
+          python -m pytest ../tests/community/test_native.py -q
+          python -m pytest ../tests/community/test_participation.py -q
+          python -m pytest ../tests/community/test_recall.py -q
+          python -m pytest ../tests/community/test_review.py -q
+          python -m pytest ../tests/community/test_rollout.py -q
+          python -m pytest ../tests/community/test_room.py -q
+          python -m pytest ../tests/community/test_watch.py -q
+          python -m pytest ../tests/community/test_week.py -q

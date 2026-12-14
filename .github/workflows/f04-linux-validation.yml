@@ -94,6 +94,7 @@ jobs:
           python -m pytest ../tests/roo/test_content_factory_callback_security.py -q
           # This suite changes import-time modules; run it in its own process.
           python -m pytest ../tests/roo/test_surface_security.py -q
+          python -m pytest ../tests/roo/test_ai_security.py -q
           # Preserve the real-import article and Chat card test grouping used by CI.
           python -m pytest ../tests/roo/test_article_price_consent.py ../tests/roo/test_content_factory_article_flow.py ../tests/roo/test_chat_actions.py -q
           # Slack ingress tests are isolated from legacy import stubs.

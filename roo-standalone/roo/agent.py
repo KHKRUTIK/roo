@@ -498,6 +498,12 @@ class RooAgent:
             execution_kwargs = dict(kwargs)
             execution_kwargs.pop("callback_context", None)
             execution_kwargs.pop("content_factory_identity", None)
+            if skill.name in {"content-factory", "github-integration"}:
+                # A prerequisite button must name the generation that will be
+                # bound if this request's confirmation is delivered. This is
+                # runtime state from the saved thread context, never an action
+                # parameter or caller-provided metadata value.
+                execution_kwargs["content_factory_workflow_identity_revision"] = identity_revision
             callback_context = kwargs.get("callback_context")
             if "confirmation_delivery_mode" in kwargs:
                 execution_kwargs["confirmation_delivery_mode"] = kwargs["confirmation_delivery_mode"]

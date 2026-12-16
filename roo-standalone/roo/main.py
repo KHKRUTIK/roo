@@ -1979,6 +1979,7 @@ def _resolve_content_factory_action_context(
     denial_text: str,
     stale_action_text: str = CONTENT_FACTORY_STALE_ACTION_TEXT,
     require_source_message_context: bool = False,
+    require_identity_revision: bool = False,
 ) -> tuple[Optional[_ContentFactoryActionContext], Optional[JSONResponse]]:
     message = payload.get("message", {})
     msg_channel = payload.get("channel", {}).get("id")
@@ -2005,6 +2006,8 @@ def _resolve_content_factory_action_context(
         reply_channel or msg_channel,
         reply_thread_ts,
     )
+    if require_identity_revision and "identity_revision" not in resolved_value_data:
+        return None, _content_factory_action_denied_response(stale_action_text)
     if "identity_revision" in resolved_value_data:
         callback_revision = resolved_value_data.get("identity_revision")
         if (
@@ -9765,6 +9768,11 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
             value_data=value_data,
             acting_slack_user_id=user_id,
             denial_text="⚠️ Only the user who requested this run can start the prerequisite scan.",
+            # Scaffold/write prerequisite cards carry original_intent and
+            # must be tied to the generation established by their delivery.
+            # Legacy repeat-scan prompts have no workflow intent and retain
+            # their existing identity-based compatibility behavior.
+            require_identity_revision=bool(original_intent),
         )
         if action_error is not None:
             return action_error

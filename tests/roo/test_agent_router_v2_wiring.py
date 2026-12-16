@@ -853,6 +853,7 @@ def test_verified_confirmation_executes_only_saved_validated_action(
 
 
 def test_confirmed_action_rejects_invalid_saved_arguments(monkeypatch):
+    from unittest.mock import AsyncMock
     from roo.llm import ToolCall
     from roo.skills.contracts import ContentFactoryCallbackContext
     from roo.skills.executor import SkillExecutor

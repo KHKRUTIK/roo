@@ -4,6 +4,17 @@ A short record of repository cleanup, testing, security, and delivery changes.
 Each entry states what changed and how it was checked. Findings without fixes
 are labelled as such.
 
+## 2026-12-17
+
+- Bind scaffold/write prerequisite-scan buttons to the next saved Content
+  Factory identity revision using RooAgent runtime metadata, and reject
+  intent-bearing callbacks with missing or stale revisions before Slack or
+  backend side effects. Added preflight/HTTP 412 coverage for same-user
+  replacement and A→B→A ownership; the article-flow module remains blocked on
+  Windows by its `fcntl` import. Skill executor classes passed (38); Python
+  3.11 AST validation (17 changed Python files) and `git diff --check` passed.
+  Linux execution of the new callback regression remains required.
+
 ## 2026-12-16
 
 - Reconciled the 43 Run #19 failures: repaired saved-generation pricing and

@@ -107,6 +107,11 @@ class ContentFactoryExecutor(PublishingSupport, SkillExecutorInterface):
         confirmation_delivery_mode = request.metadata.get(
             "confirmation_delivery_mode", "executor"
         )
+        workflow_identity_revision = request.metadata.get(
+            "content_factory_workflow_identity_revision"
+        )
+        if type(workflow_identity_revision) is not int or workflow_identity_revision < 0:
+            workflow_identity_revision = None
         delivery_options = (
             {"confirmation_delivery_mode": confirmation_delivery_mode}
             if confirmation_delivery_mode != "executor" else {}
@@ -122,6 +127,7 @@ class ContentFactoryExecutor(PublishingSupport, SkillExecutorInterface):
             request_context=request.request_context,
             publish_submission=callback.publish_submission if callback is not None else None,
             workflow_establishment=workflow_establishment,
+            workflow_identity_revision=workflow_identity_revision,
             **delivery_options,
         )
         if workflow_establishment.get("confirmation_pending") is True:
@@ -954,6 +960,7 @@ class ContentFactoryExecutor(PublishingSupport, SkillExecutorInterface):
         thread_history: Optional[List[dict]] = None,
         *, request_context=None, publish_submission=None,
         workflow_establishment=None, confirmation_delivery_mode="executor",
+        workflow_identity_revision=None,
     ) -> str:
         """Execute the content factory generation workflow."""
         from ...clients.mlai_backend import MLAIBackendUnavailableError
@@ -1457,6 +1464,8 @@ class ContentFactoryExecutor(PublishingSupport, SkillExecutorInterface):
                                         channel_id=channel_id,
                                         thread_ts=thread_ts,
                                         original_intent={"action": "scaffold"},
+                                        **({"identity_revision": workflow_identity_revision + 1}
+                                           if workflow_identity_revision is not None else {}),
                                     )
                                 ),
                                 "action_id": "prerequisite_scan"
@@ -1537,6 +1546,8 @@ class ContentFactoryExecutor(PublishingSupport, SkillExecutorInterface):
                                             channel_id=channel_id,
                                             thread_ts=thread_ts,
                                             original_intent={"action": "scaffold"},
+                                            **({"identity_revision": workflow_identity_revision + 1}
+                                               if workflow_identity_revision is not None else {}),
                                         )
                                     ),
                                     "action_id": "prerequisite_scan"
@@ -2378,6 +2389,8 @@ class ContentFactoryExecutor(PublishingSupport, SkillExecutorInterface):
                                             channel_id=channel_id,
                                             thread_ts=thread_ts,
                                             original_intent=original_intent,
+                                            **({"identity_revision": workflow_identity_revision + 1}
+                                               if workflow_identity_revision is not None else {}),
                                         )
                                     ),
                                     "action_id": "prerequisite_scan"

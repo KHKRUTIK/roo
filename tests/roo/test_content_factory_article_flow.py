@@ -1526,9 +1526,10 @@ async def test_execute_passes_param_overrides_to_handlers(monkeypatch):
 
     async def fake_content_factory(skill, text, params, user_id, channel_id, thread_ts, thread_history=None,
                                    *, request_context=None, publish_submission=None,
-                                   workflow_establishment=None):
+                                   workflow_establishment=None, workflow_identity_revision=None):
         assert publish_submission is None
         assert workflow_establishment == {}
+        assert workflow_identity_revision is None
         captured_params.update(params)
         return "ok"
 

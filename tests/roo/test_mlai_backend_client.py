@@ -74,6 +74,31 @@ async def test_rate_card_success_preserves_array_and_empty(monkeypatch, payload)
 
 
 @pytest.mark.asyncio
+async def test_publish_submission_marker_runs_only_after_backend_guard_and_before_request(monkeypatch):
+    order = []
+
+    async def handler(method, url, **kwargs):
+        assert order == ["request-started"]
+        order.append("network-request")
+        return httpx.Response(
+            202, request=httpx.Request(method, url), json={"job_id": "child-run"},
+        )
+
+    monkeypatch.setattr(
+        backend_module.httpx, "AsyncClient",
+        lambda *args, **kwargs: FakeAsyncClient(handler),
+    )
+    client = MLAIBackendClient(base_url="http://backend.test", api_key="test")
+
+    result = await client.publish_article_as_pr(
+        "source-job", "UOWNER", on_request_started=lambda: order.append("request-started"),
+    )
+
+    assert result == {"job_id": "child-run"}
+    assert order == ["request-started", "network-request"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 403, 404, 429, 500, 503])
 async def test_rate_card_http_failure_is_not_empty(monkeypatch, status):
     async def handler(method, url, **kwargs):

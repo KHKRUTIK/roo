@@ -25,6 +25,7 @@ async def handle_internal_mention(payload, agent):
     result = await agent.handle_mention(
         text=payload.get("text", ""), user_id=payload.get("user_id", ""),
         channel_id=payload.get("channel_id"), thread_ts=payload.get("thread_ts"),
+        confirmation_delivery_mode="caller" if post_reply else "none",
     )
     # This is runtime state for Roo's notification boundary, not Chat output.
     binding = result.get("confirmation_binding")

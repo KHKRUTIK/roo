@@ -23,7 +23,8 @@ async def test_booking_uses_normal_agent_and_posts_its_reply_with_stable_identit
         result = await handle_internal_mention(PAYLOAD, agent)
     assert result["reply_delivered"] is True
     agent.handle_mention.assert_awaited_once_with(
-        text=PAYLOAD["text"], user_id="UMEMBER", channel_id="CCOWORK", thread_ts=PAYLOAD["thread_ts"])
+        text=PAYLOAD["text"], user_id="UMEMBER", channel_id="CCOWORK",
+        thread_ts=PAYLOAD["thread_ts"], confirmation_delivery_mode="caller")
     assert post.call_args.kwargs["client_msg_id"] == PAYLOAD["request_id"]
     assert post.call_args.kwargs["thread_ts"] == PAYLOAD["thread_ts"]
 
@@ -260,6 +261,7 @@ async def test_chat_without_slack_delivery_does_not_expose_confirmation_binding(
     result = await handle_internal_mention({**PAYLOAD, "post_reply": False}, agent)
     assert "confirmation_binding" not in result
     agent.establish_delivered_confirmation.assert_not_called()
+    assert agent.handle_mention.await_args.kwargs["confirmation_delivery_mode"] == "none"
 
 
 @pytest.mark.asyncio

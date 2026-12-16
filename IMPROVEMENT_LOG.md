@@ -4,6 +4,46 @@ A short record of repository cleanup, testing, security, and delivery changes.
 Each entry states what changed and how it was checked. Findings without fixes
 are labelled as such.
 
+## 2026-12-16
+
+- Preserve signed Content Factory confirmation action and declared arguments in
+  trusted callback context, bypassing a second model route only after callback
+  authentication, owner/location checks and strict schema validation. Make
+  local confirmation ownership delivery-gated with the existing identity
+  revision fence; offload direct Slack card delivery. Track publish outcomes as
+  not-started, rejected, accepted or ambiguous and release fenced claims only
+  for known non-submissions/rejections. Windows checks: callback regressions
+  10 passed, skill executor 38 passed, backend client 107 passed, selected
+  internal mention tests 11 passed, and skill behavior 7 passed. Full
+  Content Factory/article, router-wiring, Slack/surface and agent integration
+  coverage remains for Linux: Windows collection is blocked by Unix-only
+  `fcntl` imports; no fake module was installed.
+
+- Bind delivered article price confirmations to the captured Content Factory
+  identity revision so superseded tokens cannot authorize submission; cover
+  stale-owner rejection, scaffold prerequisite delivery and ambiguous publish
+  interruption. The initial system Python 3.14 lacked Roo dependencies; the
+  existing project Python 3.11.9 environment was then located and used for
+  targeted tests. Windows still blocks main/article integration collection on
+  Unix-only `fcntl`.
+
+- Carry the click's saved workflow revision across price-refresh backend waits.
+  Recheck before posting and at token binding, and invalidate a superseded or
+  undelivered refresh token without changing the newer workflow owner.
+  Five refresh-race cases, three pricing-generation cases, six publish outcome
+  cases and 38 executor tests passed on Windows/Python 3.11.9. Syntax parsing
+  and `git diff --check` passed; scaffold integration remains Linux-only due to
+  `fcntl`.
+
+- Fence delayed article-response state updates against the saved workflow
+  generation. A stale accepted response now reports historical status without
+  replacing the newer thread job or issuing delivery controls; delivery-mode
+  cards carry the saved revision and callbacks compare it with trusted thread
+  state. Late progress-message attachment uses the same atomic revision check
+  after its backend await. The focused generation, stale-response, normal
+  delivery, UI-retry and concurrent-update tests passed (18 passed) on
+  Windows/Python 3.11.9.
+
 ## 2026-12-14
 
 - Set the isolated GPT-5.4 mini worker's reasoning effort to `none`. A

@@ -1895,6 +1895,51 @@ class _ContentFactoryActionContext:
     requested_by_slack_user_id: str
     effective_slack_user_id: str
     identity: ResolvedContentFactoryIdentity
+    identity_revision: int = 0
+
+
+def _content_factory_action_generation(
+    action_context: _ContentFactoryActionContext,
+) -> dict[str, Any]:
+    return {
+        "requested_by_slack_user_id": action_context.requested_by_slack_user_id,
+        "effective_slack_user_id": action_context.effective_slack_user_id,
+        "identity_revision": action_context.identity_revision,
+    }
+
+
+def _saved_content_factory_generation(
+    channel_id: Optional[str], thread_ts: Optional[str],
+) -> Optional[dict[str, Any]]:
+    saved = _content_factory_thread_context(channel_id, thread_ts)
+    if not saved:
+        return None
+    return {
+        "requested_by_slack_user_id": saved.get("requested_by_slack_user_id"),
+        "effective_slack_user_id": saved.get("effective_slack_user_id"),
+        "identity_revision": saved.get("identity_revision"),
+    }
+
+
+def _content_factory_generation_is_current(
+    channel_id: Optional[str],
+    thread_ts: Optional[str],
+    expected_generation: Optional[dict[str, Any]],
+) -> bool:
+    if not channel_id or not thread_ts or not isinstance(expected_generation, dict):
+        return False
+    requester = expected_generation.get("requested_by_slack_user_id")
+    effective = expected_generation.get("effective_slack_user_id")
+    revision = expected_generation.get("identity_revision")
+    if not requester or not effective or type(revision) is not int or revision < 0:
+        return False
+    current = _content_factory_thread_context(channel_id, thread_ts)
+    return bool(current) and all(
+        current.get(key) == expected_generation.get(key)
+        for key in (
+            "requested_by_slack_user_id", "effective_slack_user_id", "identity_revision",
+        )
+    )
 
 
 def _content_factory_thread_context(
@@ -1960,6 +2005,14 @@ def _resolve_content_factory_action_context(
         reply_channel or msg_channel,
         reply_thread_ts,
     )
+    if "identity_revision" in resolved_value_data:
+        callback_revision = resolved_value_data.get("identity_revision")
+        if (
+            type(callback_revision) is not int
+            or not thread_context
+            or callback_revision != thread_context.get("identity_revision")
+        ):
+            return None, _content_factory_action_denied_response(stale_action_text)
 
     try:
         identity = resolve_content_factory_action_identity(
@@ -1991,6 +2044,7 @@ def _resolve_content_factory_action_context(
             requested_by_slack_user_id=identity.requested_by_slack_user_id,
             effective_slack_user_id=identity.effective_slack_user_id,
             identity=identity,
+            identity_revision=int((thread_context or {}).get("identity_revision", 0)),
         ),
         None,
     )
@@ -2182,6 +2236,7 @@ async def _maybe_attach_content_factory_progress(
     *,
     channel_id: Optional[str],
     thread_ts: Optional[str],
+    expected_generation: Optional[dict[str, Any]],
 ) -> None:
     if not isinstance(result_data, dict):
         return
@@ -2200,13 +2255,6 @@ async def _maybe_attach_content_factory_progress(
         or ""
     ).strip() or None
     domain = str(result_data.get("content_factory_domain") or "").strip() or None
-    requested_by_slack_user_id = _clean_slack_user_id(
-        result_data.get("requested_by_slack_user_id")
-    )
-    effective_slack_user_id = _clean_slack_user_id(
-        result_data.get("effective_slack_user_id")
-    )
-
     from .clients.mlai_backend import MLAIBackendClient
 
     settings = get_settings()
@@ -2227,37 +2275,101 @@ async def _maybe_attach_content_factory_progress(
         print(f"⚠️ Failed to attach progress message {message_ts} to job {job_id}: {exc}")
         return
 
-    _remember_content_thread_context(
-        channel_id,
-        thread_ts,
-        domain,
-        workflow or "write",
-        active_job_id=job_id,
-        requested_by_slack_user_id=requested_by_slack_user_id,
-        effective_slack_user_id=effective_slack_user_id,
-    )
+    # Attaching the progress message is an external operation and may yield.
+    # Only update thread routing/workflow state if the owner generation that
+    # initiated this request is still current afterward.
+    if isinstance(expected_generation, dict):
+        get_agent().remember_thread_context_if_generation(
+            channel_id,
+            thread_ts,
+            expected_generation=expected_generation,
+            domain=domain,
+            workflow=workflow or "write",
+            active_job_id=job_id,
+        )
 
     if result_data.get("content_factory_watchdog"):
         asyncio.create_task(_watch_content_factory_quiet_run(job_id))
 
 
-def _show_article_price_confirmation(result: dict, *, channel_id: str, message_ts: str | None, thread_ts: str | None) -> bool:
+def _price_confirmation_generation_matches(
+    channel_id: str,
+    thread_ts: str | None,
+    expected_generation: Optional[dict[str, Any]],
+) -> bool:
+    if not channel_id or not thread_ts or not isinstance(expected_generation, dict):
+        return False
+    requester = expected_generation.get("requested_by_slack_user_id")
+    effective = expected_generation.get("effective_slack_user_id")
+    revision = expected_generation.get("identity_revision")
+    if not requester or not effective or type(revision) is not int or revision < 1:
+        return False
+    current = _content_factory_thread_context(channel_id, thread_ts)
+    return bool(current) and all(
+        current.get(key) == expected_generation.get(key)
+        for key in (
+            "requested_by_slack_user_id", "effective_slack_user_id", "identity_revision",
+        )
+    )
+
+
+def _show_article_price_confirmation(
+    result: dict,
+    *,
+    channel_id: str,
+    message_ts: str | None,
+    thread_ts: str | None,
+    expected_generation: Optional[dict[str, Any]] = None,
+) -> bool:
     if result.get("status") != "awaiting_price_confirmation":
         return False
     if not channel_id:
         raise ValueError("An article price confirmation needs a conversation.")
-    if message_ts:
-        from .slack_client import bind_article_price_message, get_slack_client
-        response = get_slack_client().chat_update(
-            channel=channel_id, ts=message_ts, text=result["message"], blocks=result["blocks"],
-            parse="none", attachments=[],
-        )
-        bind_article_price_message(
-            response, text=result["message"], blocks=result["blocks"], channel=channel_id,
-            thread_ts=thread_ts, message_ts=message_ts,
-        )
-    else:
-        post_message(channel_id, result["message"], thread_ts=thread_ts, blocks=result["blocks"])
+    from .content_factory_pricing import (
+        bind_confirmation_workflow_generation, confirmation_tokens,
+        invalidate_confirmation,
+    )
+    tokens = confirmation_tokens(result.get("blocks") or [])
+    workflow_thread = thread_ts or message_ts
+    if tokens and not _price_confirmation_generation_matches(
+        channel_id, workflow_thread, expected_generation,
+    ):
+        for token in tokens:
+            invalidate_confirmation(token)
+        raise ValueError("The article price quote belongs to a stale workflow generation.")
+    try:
+        if message_ts:
+            from .slack_client import bind_article_price_message, get_slack_client
+            response = get_slack_client().chat_update(
+                channel=channel_id, ts=message_ts, text=result["message"], blocks=result["blocks"],
+                parse="none", attachments=[],
+            )
+            bind_article_price_message(
+                response, text=result["message"], blocks=result["blocks"], channel=channel_id,
+                thread_ts=thread_ts, message_ts=message_ts,
+            )
+        else:
+            post_message(
+                channel_id, result["message"], thread_ts=thread_ts, blocks=result["blocks"],
+            )
+        if tokens:
+            # Slack delivery is synchronous here, but the revision is checked
+            # again at the binding boundary. A late card may remain visible;
+            # its token is invalidated and cannot authorize any submission.
+            if not _price_confirmation_generation_matches(
+                channel_id, workflow_thread, expected_generation,
+            ):
+                raise ValueError("The article price quote belongs to a stale workflow generation.")
+            bind_confirmation_workflow_generation(
+                tokens,
+                requested_by_slack_user_id=expected_generation["requested_by_slack_user_id"],
+                effective_slack_user_id=expected_generation["effective_slack_user_id"],
+                identity_revision=expected_generation["identity_revision"],
+            )
+    except Exception:
+        for token in tokens:
+            invalidate_confirmation(token)
+        raise
     return True
 
 
@@ -2282,10 +2394,22 @@ async def _handle_article_price_confirmation(payload: dict, user_id: str) -> JSO
     ):
         return _content_factory_action_denied_response("Reopen the original article price confirmation message.")
     try:
-        record = get_confirmation(token, user_id, **origin)
+        agent = get_agent()
+        saved_workflow = agent.get_thread_context(origin["channel_id"], origin["thread_ts"])
+        if not saved_workflow or not saved_workflow.get("requested_by_slack_user_id") or not saved_workflow.get("effective_slack_user_id"):
+            raise ValueError("This article price confirmation has no current workflow owner.")
+        workflow_context = {
+            "requested_by_slack_user_id": saved_workflow["requested_by_slack_user_id"],
+            "effective_slack_user_id": saved_workflow["effective_slack_user_id"],
+            "identity_revision": saved_workflow.get("identity_revision"),
+        }
+        record = get_confirmation(
+            token, user_id, workflow_context=workflow_context, **origin,
+        )
         source_message = await asyncio.to_thread(read_article_price_message, record["origin"])
         record = verify_confirmation_content(
-            token, user_id, clicked_message=message, source_message=source_message, **origin,
+            token, user_id, clicked_message=message, source_message=source_message,
+            workflow_context=workflow_context, **origin,
         )
     except ValueError as exc:
         return _content_factory_action_denied_response(str(exc))
@@ -2297,13 +2421,26 @@ async def _handle_article_price_confirmation(payload: dict, user_id: str) -> JSO
     thread_ts = record["origin"]["thread_ts"]
     settings = get_settings()
     client = MLAIBackendClient(base_url=settings.MLAI_BACKEND_URL, api_key=settings.ROO_API_KEY or settings.MLAI_API_KEY)
+    backend_response_received = False
     try:
+        # The source-message read above yields to the event loop. Recheck the
+        # trusted generation immediately before starting the backend request.
+        current = get_agent().get_thread_context(channel, thread_ts)
+        if not current or any(
+            current.get(key) != workflow_context.get(key)
+            for key in ("requested_by_slack_user_id", "effective_slack_user_id", "identity_revision")
+        ):
+            raise ValueError("This article price confirmation belongs to a stale workflow generation.")
         result = await client.submit_article_request(record["endpoint"], confirmed)
+        backend_response_received = True
         if result.get("status") == "awaiting_price_confirmation":
             # The old click cannot authorize the refreshed price, even if this
             # card update fails and the user retries the old button.
             invalidate_confirmation(token)
-            _show_article_price_confirmation(result, channel_id=channel, message_ts=message_ts, thread_ts=thread_ts)
+            _show_article_price_confirmation(
+                result, channel_id=channel, message_ts=message_ts, thread_ts=thread_ts,
+                expected_generation=workflow_context,
+            )
             return JSONResponse(status_code=200, content={})
         follow_up = _build_confirm_topic_follow_up(result, default_domain=confirmed.get("domain"))
         if follow_up.get("requires_delivery_mode"):
@@ -2312,6 +2449,7 @@ async def _handle_article_price_confirmation(payload: dict, user_id: str) -> JSO
                 recommended_delivery_mode=follow_up.get("recommended_delivery_mode"),
                 requested_by_slack_user_id=user_id,
                 effective_slack_user_id=confirmed["slack_user_id"],
+                identity_revision=workflow_context["identity_revision"],
             )
             text = f"Choose delivery mode for {follow_up['domain']}"
         else:
@@ -2319,18 +2457,57 @@ async def _handle_article_price_confirmation(payload: dict, user_id: str) -> JSO
             if follow_up["status"] not in {"blocked", "blocked_verification", "auth_required", "completed"}:
                 text = f"Article request accepted at the confirmed price of {confirmed['expected_cost_points']} Roo points."
             blocks = [{"type": "section", "text": {"type": "plain_text", "text": text}}]
-        get_slack_client().chat_update(channel=channel, ts=message_ts, text=text, blocks=blocks)
-        _remember_content_thread_context(
-            channel, thread_ts, follow_up["domain"],
-            "awaiting_delivery_mode" if follow_up.get("requires_delivery_mode") else "write",
+        agent = get_agent()
+        if not agent.remember_thread_context_if_generation(
+            channel,
+            thread_ts,
+            expected_generation=workflow_context,
+            domain=follow_up["domain"],
+            workflow=(
+                "awaiting_delivery_mode"
+                if follow_up.get("requires_delivery_mode") else "write"
+            ),
             active_job_id=follow_up.get("active_job_id"),
-            requested_by_slack_user_id=user_id, effective_slack_user_id=confirmed["slack_user_id"],
-        )
+        ):
+            # The backend response is real, but its initiating workflow is no
+            # longer current. Never replace the newer thread card or make an
+            # old job's follow-up actionable under the new owner's identity.
+            invalidate_confirmation(token)
+            return _stale_content_factory_follow_up_response(follow_up)
+
+        try:
+            slack_response = get_slack_client().chat_update(
+                channel=channel, ts=message_ts, text=text, blocks=blocks,
+            )
+            if slack_response is None or (
+                hasattr(slack_response, "get") and slack_response.get("ok") is False
+            ):
+                raise RuntimeError("Slack did not confirm the message update")
+        except Exception:
+            # Backend state is already recorded. Keep the same idempotent price
+            # payload available for a safe UI retry; do not report rejection.
+            print("⚠️ Article request response recorded; Slack confirmation update failed")
+            return JSONResponse(status_code=200, content={
+                "response_type": "ephemeral",
+                "text": (
+                    "The article request response was received, but Slack could not "
+                    "refresh its confirmation message. Retrying uses the same confirmed request."
+                ),
+            })
         _maybe_schedule_content_factory_watchdog(follow_up.get("active_job_id"), follow_up["status"])
         # Keep the same confirmed payload for safe retries after ambiguous UI
         # delivery; the backend owns charge/provider idempotency.
         return JSONResponse(status_code=200, content={})
     except Exception:
+        if backend_response_received:
+            return JSONResponse(status_code=200, content={
+                "response_type": "ephemeral",
+                "text": (
+                    "The backend returned a response, but Roo could not safely finish "
+                    "updating this workflow. No follow-up action was issued; check the "
+                    "existing request status before retrying."
+                ),
+            })
         return _content_factory_action_denied_response("I couldn't complete this article request. Retry this confirmation to keep the same request and price.")
 
 
@@ -2379,6 +2556,9 @@ async def _trigger_article_generation_from_pending(
         requested_by_slack_user_id=requested_by_slack_user_id,
         effective_slack_user_id=effective_slack_user_id,
     )
+    price_workflow_generation = _saved_content_factory_generation(
+        intent_channel, intent_thread,
+    )
 
     from .clients.mlai_backend import MLAIBackendClient
     from .slack_client import get_user_info
@@ -2411,20 +2591,25 @@ async def _trigger_article_generation_from_pending(
             user_avatar_url=str(slack_info.get("image_192") or "").strip() or None,
             **delegated_backend_kwargs,
         )
-        if _show_article_price_confirmation(result, channel_id=intent_channel, message_ts=progress_message_ts, thread_ts=intent_thread):
+        if _show_article_price_confirmation(
+            result, channel_id=intent_channel, message_ts=progress_message_ts,
+            thread_ts=intent_thread, expected_generation=price_workflow_generation,
+        ):
             return True
         print(f"✅ Auto-generation triggered for {domain}")
         if result.get("job_id") or result.get("run_id"):
-            _remember_content_thread_context(
+            job_id = result.get("job_id") or result.get("run_id")
+            if intent_channel and intent_thread and not get_agent().remember_thread_context_if_generation(
                 intent_channel,
                 intent_thread,
-                domain,
-                "research" if include_decision_stage else "write",
-                active_job_id=result.get("job_id") or result.get("run_id"),
-                requested_by_slack_user_id=requested_by_slack_user_id,
-                effective_slack_user_id=effective_slack_user_id,
-            )
-            asyncio.create_task(_watch_content_factory_quiet_run(result.get("job_id") or result.get("run_id")))
+                expected_generation=price_workflow_generation,
+                domain=domain,
+                workflow="research" if include_decision_stage else "write",
+                active_job_id=job_id,
+            ):
+                print("⚠️ Article job started for an earlier workflow; current thread state was preserved")
+                return True
+            asyncio.create_task(_watch_content_factory_quiet_run(job_id))
         return True
     except Exception as e:
         print(f"❌ Auto-generation failed: {e}")
@@ -2479,6 +2664,7 @@ def _build_article_delivery_mode_blocks(
     recommended_delivery_mode: Optional[str] = None,
     requested_by_slack_user_id: Optional[str] = None,
     effective_slack_user_id: Optional[str] = None,
+    identity_revision: Optional[int] = None,
 ) -> list[dict]:
     topic_line = f"*Topic:* {topic}\n" if topic else ""
     recommended_line = ""
@@ -2495,6 +2681,7 @@ def _build_article_delivery_mode_blocks(
                 _content_factory_identity_payload(
                     requested_by_slack_user_id=requested_by_slack_user_id,
                     effective_slack_user_id=effective_slack_user_id,
+                    **({"identity_revision": identity_revision} if identity_revision is not None else {}),
                     job_id=job_id,
                     domain=domain,
                     delivery_mode="content_only",
@@ -2509,6 +2696,7 @@ def _build_article_delivery_mode_blocks(
                 _content_factory_identity_payload(
                     requested_by_slack_user_id=requested_by_slack_user_id,
                     effective_slack_user_id=effective_slack_user_id,
+                    **({"identity_revision": identity_revision} if identity_revision is not None else {}),
                     job_id=job_id,
                     domain=domain,
                     delivery_mode="publish_code",
@@ -2602,13 +2790,36 @@ def _maybe_schedule_content_factory_watchdog(active_job_id: Optional[str], statu
     asyncio.create_task(_watch_content_factory_quiet_run(active_job_id))
 
 
+def _stale_content_factory_follow_up_response(follow_up: dict[str, Any]) -> JSONResponse:
+    if follow_up.get("requires_delivery_mode"):
+        status_text = (
+            "The earlier article request was accepted and is waiting for delivery details."
+        )
+    else:
+        status_text = _build_confirm_follow_up_message(follow_up)
+    return JSONResponse(status_code=200, content={
+        "response_type": "ephemeral",
+        "text": (
+            f"{status_text} This result belongs to an earlier workflow; the newer "
+            "workflow remains active, and no follow-up buttons were issued."
+        ),
+    })
+
+
 def _confirm_topic_json_response(
     keyword: str,
     follow_up: dict[str, Any],
     *,
     requested_by_slack_user_id: Optional[str] = None,
     effective_slack_user_id: Optional[str] = None,
+    channel_id: Optional[str] = None,
+    thread_ts: Optional[str] = None,
+    expected_generation: Optional[dict[str, Any]] = None,
 ) -> JSONResponse:
+    if expected_generation is not None and not _content_factory_generation_is_current(
+        channel_id, thread_ts, expected_generation,
+    ):
+        return _stale_content_factory_follow_up_response(follow_up)
     if follow_up.get("requires_delivery_mode"):
         return JSONResponse(status_code=200, content={
             "response_type": "ephemeral",
@@ -2621,6 +2832,7 @@ def _confirm_topic_json_response(
                 recommended_delivery_mode=follow_up.get("recommended_delivery_mode"),
                 requested_by_slack_user_id=requested_by_slack_user_id,
                 effective_slack_user_id=effective_slack_user_id,
+                identity_revision=(expected_generation or {}).get("identity_revision"),
             ),
         })
 
@@ -3982,19 +4194,26 @@ async def _handle_mention_with_context(
                     raise RuntimeError("Award outcome notification was not confirmed")
                 raise RuntimeError("Chat outcome notification was not confirmed")
             binding = result.get("confirmation_binding")
+            binding_established = False
             if binding is not None and response and response.get("ok") is True:
-                agent.establish_delivered_confirmation(binding)
+                binding_established = agent.establish_delivered_confirmation(binding)
+            workflow_generation = result.get("content_factory_workflow_generation")
+            if binding is not None and not binding_established:
+                workflow_generation = None
             await _maybe_attach_content_factory_progress(
                 result.get("data"),
                 response,
                 channel_id=channel_id,
                 thread_ts=thread_ts,
+                expected_generation=workflow_generation,
             )
 
         print(f"✅ Mention handled successfully (skill: {result.get('skill_used')})")
         return {
             "result": {key: value for key, value in result.items()
-                       if key != "confirmation_binding"},
+                       if key not in {
+                           "confirmation_binding", "content_factory_workflow_generation",
+                       }},
             "post_response": response,
             "thread_ts": thread_ts,
         }
@@ -4076,13 +4295,18 @@ async def _resume_intent(user_id: str, intent: dict):
                 post_kwargs["blocks"] = result["blocks"]
             response = post_message(**post_kwargs)
             binding = result.get("confirmation_binding")
+            binding_established = False
             if binding is not None and response and response.get("ok") is True:
-                agent.establish_delivered_confirmation(binding)
+                binding_established = agent.establish_delivered_confirmation(binding)
+            workflow_generation = result.get("content_factory_workflow_generation")
+            if binding is not None and not binding_established:
+                workflow_generation = None
             await _maybe_attach_content_factory_progress(
                 result.get("data"),
                 response,
                 channel_id=channel_id,
                 thread_ts=thread_ts,
+                expected_generation=workflow_generation,
             )
 
     except Exception as e:
@@ -7990,17 +8214,35 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
         from .skills.contracts import ContentFactoryCallbackContext
 
         try:
+            agent = get_agent()
+            content_skill = agent._get_skill_by_name("content-factory")
+            if content_skill is None:
+                raise ValueError("Content Factory schema is unavailable")
+            from .skills.action_validation import validate_action_params
+
+            action_name = param_overrides.get("action")
             declared_params = _content_factory_declared_action_params()
+            allowed_callback_fields = {
+                "action", *declared_params, "client_request_id",
+                "requested_by_slack_user_id", "effective_slack_user_id", "confirmed",
+            }
+            if set(param_overrides) - allowed_callback_fields:
+                raise ValueError("Undeclared callback parameter")
+            action_arguments = {
+                key: value for key, value in param_overrides.items()
+                if key == "action" or key in declared_params
+            }
+            confirmed_action, confirmed_params = validate_action_params(
+                content_skill, action_arguments, strict=True,
+            )
+            if not confirmed_action or confirmed_action != action_name:
+                raise ValueError("Invalid callback action")
         except Exception:
             return _content_factory_action_denied_response(CONTENT_FACTORY_STALE_ACTION_TEXT)
 
-        # Only declared action arguments re-enter model routing. Runtime state
-        # from the button is carried in the trusted callback context below.
-        resumed_params = {
-            key: value
-            for key, value in param_overrides.items()
-            if key == "action" or key in declared_params
-        }
+        # Preserve the action/arguments validated above. Identity and other
+        # runtime-only values remain in callback_context.
+        resumed_params = {"action": confirmed_action, **confirmed_params}
         client_request_id = str(param_overrides.get("client_request_id") or "").strip() or None
 
         callback_context = ContentFactoryCallbackContext(
@@ -8010,6 +8252,8 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
             confirmed=True,
             effective_slack_user_id=action_context.effective_slack_user_id,
             client_request_id=client_request_id,
+            confirmed_action=confirmed_action,
+            confirmed_params=confirmed_params,
         )
 
         asyncio.create_task(_handle_mention(
@@ -8155,8 +8399,26 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
         )
         # Only a completed handoff known not to have entered the backend call
         # may release its fenced claim. Ambiguous submissions retain it.
-        if not publish_submission.submitted:
+        if publish_submission.release_claim:
             receipt_store.release(publish_fingerprint, claim_token=claim_token)
+            if publish_submission.outcome == "rejected":
+                try:
+                    from .slack_client import get_slack_client
+                    rejected_blocks = list(payload.get("message", {}).get("blocks", []))
+                    rejected_blocks.append({
+                        "type": "context",
+                        "elements": [{
+                            "type": "mrkdwn",
+                            "text": "⚠️ GitHub authorization is required. Reconnect, then retry this publish action.",
+                        }],
+                    })
+                    get_slack_client().chat_update(
+                        channel=msg_channel, ts=msg_ts,
+                        text=payload.get("message", {}).get("text", ""),
+                        blocks=rejected_blocks,
+                    )
+                except Exception as exc:
+                    print(f"⚠️ Failed to update rejected publish action: {exc.__class__.__name__}")
         else:
             try:
                 from .slack_client import get_slack_client
@@ -8173,9 +8435,20 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                         updated_blocks.append({**block, "elements": elements})
                         continue
                     updated_blocks.append(block)
+                if publish_submission.outcome == "accepted":
+                    status_text = (
+                        "⏳ Publishing this article as a draft PR..."
+                        if publish_submission.job_id
+                        else "✅ Backend accepted the draft PR request; run tracking is unavailable."
+                    )
+                else:
+                    status_text = (
+                        "⚠️ Publication status is unknown. Duplicate protection is retained; "
+                        "check this thread before retrying."
+                    )
                 updated_blocks.append({
                     "type": "context",
-                    "elements": [{"type": "mrkdwn", "text": "⏳ Publishing this article as a draft PR..."}]
+                    "elements": [{"type": "mrkdwn", "text": status_text}]
                 })
                 get_slack_client().chat_update(
                     channel=msg_channel, ts=msg_ts,
@@ -8247,7 +8520,11 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
             if domain:
                 confirm_kwargs["domain"] = domain
             result = await client.confirm_article_topic(**confirm_kwargs)
-            if _show_article_price_confirmation(result, channel_id=action_context.msg_channel, message_ts=action_context.msg_ts, thread_ts=(payload.get("message") or {}).get("thread_ts")):
+            if _show_article_price_confirmation(
+                result, channel_id=action_context.msg_channel, message_ts=action_context.msg_ts,
+                thread_ts=(payload.get("message") or {}).get("thread_ts"),
+                expected_generation=_content_factory_action_generation(action_context),
+            ):
                 return JSONResponse(status_code=200, content={})
             follow_up = _build_confirm_topic_follow_up(result)
             return _confirm_topic_json_response(
@@ -8255,6 +8532,9 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                 follow_up,
                 requested_by_slack_user_id=requested_by_slack_user_id,
                 effective_slack_user_id=effective_slack_user_id,
+                channel_id=action_context.reply_channel,
+                thread_ts=action_context.reply_thread_ts,
+                expected_generation=_content_factory_action_generation(action_context),
             )
         except Exception as e:
             if isinstance(e, ArticleQuoteUnavailableError):
@@ -8277,6 +8557,9 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                     recovered_follow_up,
                     requested_by_slack_user_id=requested_by_slack_user_id,
                     effective_slack_user_id=effective_slack_user_id,
+                    channel_id=action_context.reply_channel,
+                    thread_ts=action_context.reply_thread_ts,
+                    expected_generation=_content_factory_action_generation(action_context),
                 )
             return _content_factory_action_denied_response(f"❌ Error confirming topic: {e}")
 
@@ -8342,7 +8625,11 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
             if domain:
                 confirm_kwargs["domain"] = domain
             result = await client.confirm_article_topic(**confirm_kwargs)
-            if _show_article_price_confirmation(result, channel_id=action_context.msg_channel, message_ts=action_context.msg_ts, thread_ts=(payload.get("message") or {}).get("thread_ts")):
+            if _show_article_price_confirmation(
+                result, channel_id=action_context.msg_channel, message_ts=action_context.msg_ts,
+                thread_ts=(payload.get("message") or {}).get("thread_ts"),
+                expected_generation=_content_factory_action_generation(action_context),
+            ):
                 return JSONResponse(status_code=200, content={})
             follow_up = _build_confirm_topic_follow_up(result)
             return _confirm_topic_json_response(
@@ -8350,6 +8637,9 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                 follow_up,
                 requested_by_slack_user_id=requested_by_slack_user_id,
                 effective_slack_user_id=effective_slack_user_id,
+                channel_id=action_context.reply_channel,
+                thread_ts=action_context.reply_thread_ts,
+                expected_generation=_content_factory_action_generation(action_context),
             )
         except Exception as e:
             if isinstance(e, ArticleQuoteUnavailableError):
@@ -8372,6 +8662,9 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                     recovered_follow_up,
                     requested_by_slack_user_id=requested_by_slack_user_id,
                     effective_slack_user_id=effective_slack_user_id,
+                    channel_id=action_context.reply_channel,
+                    thread_ts=action_context.reply_thread_ts,
+                    expected_generation=_content_factory_action_generation(action_context),
                 )
             return _content_factory_action_denied_response(f"❌ Error confirming topic: {e}")
 
@@ -8806,20 +9099,27 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                     effective_slack_user_id,
                 ),
             )
-            if _show_article_price_confirmation(result, channel_id=msg_channel, message_ts=msg_ts, thread_ts=(payload.get("message") or {}).get("thread_ts")):
+            if _show_article_price_confirmation(
+                result, channel_id=msg_channel, message_ts=msg_ts,
+                thread_ts=(payload.get("message") or {}).get("thread_ts"),
+                expected_generation=_content_factory_action_generation(action_context),
+            ):
                 return JSONResponse(status_code=200, content={})
             print(f"✅ Article generation triggered for {domain}: {result}")
             if result.get("job_id") or result.get("run_id"):
-                _remember_content_thread_context(
+                job_id = result.get("job_id") or result.get("run_id")
+                if not get_agent().remember_thread_context_if_generation(
                     reply_channel,
                     reply_thread_ts,
-                    domain,
-                    "write",
-                    active_job_id=result.get("job_id") or result.get("run_id"),
-                    requested_by_slack_user_id=requested_by_slack_user_id,
-                    effective_slack_user_id=effective_slack_user_id,
-                )
-                asyncio.create_task(_watch_content_factory_quiet_run(result.get("job_id") or result.get("run_id")))
+                    expected_generation=_content_factory_action_generation(action_context),
+                    domain=domain,
+                    workflow="write",
+                    active_job_id=job_id,
+                ):
+                    return _stale_content_factory_follow_up_response(
+                        _build_confirm_topic_follow_up(result, default_domain=domain),
+                    )
+                asyncio.create_task(_watch_content_factory_quiet_run(job_id))
         except Exception as e:
             print(f"❌ Failed to trigger article generation: {e}")
             import traceback
@@ -8920,6 +9220,9 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
             requested_by_slack_user_id=requested_by_slack_user_id,
             effective_slack_user_id=effective_slack_user_id,
         )
+        price_workflow_generation = _saved_content_factory_generation(
+            reply_channel, reply_thread_ts,
+        )
 
         try:
             from .slack_client import get_slack_client
@@ -8970,19 +9273,24 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                     effective_slack_user_id,
                 ),
             )
-            if _show_article_price_confirmation(result, channel_id=msg_channel, message_ts=msg_ts, thread_ts=(payload.get("message") or {}).get("thread_ts")):
+            if _show_article_price_confirmation(
+                result, channel_id=msg_channel, message_ts=msg_ts,
+                thread_ts=(payload.get("message") or {}).get("thread_ts"),
+                expected_generation=price_workflow_generation,
+            ):
                 return JSONResponse(status_code=200, content={})
             print(f"✅ Article discovery triggered for {domain}: {result}")
             if str(result.get("status") or "").strip().lower() == "awaiting_delivery_mode":
-                _remember_content_thread_context(
+                follow_up = _build_confirm_topic_follow_up(result, default_domain=domain)
+                if not get_agent().remember_thread_context_if_generation(
                     reply_channel,
                     reply_thread_ts,
-                    domain,
-                    "awaiting_delivery_mode",
-                    active_job_id=result.get("job_id") or result.get("run_id"),
-                    requested_by_slack_user_id=requested_by_slack_user_id,
-                    effective_slack_user_id=effective_slack_user_id,
-                )
+                    expected_generation=price_workflow_generation,
+                    domain=domain,
+                    workflow="awaiting_delivery_mode",
+                    active_job_id=follow_up.get("active_job_id"),
+                ):
+                    return _stale_content_factory_follow_up_response(follow_up)
                 try:
                     from .slack_client import get_slack_client
                     get_slack_client().chat_update(
@@ -8991,25 +9299,29 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                         text=f"Choose delivery mode for {domain}",
                         blocks=_build_article_delivery_mode_blocks(
                             domain=domain,
-                            job_id=result.get("job_id") or result.get("run_id"),
+                            job_id=follow_up["active_job_id"],
                             recommended_delivery_mode=result.get("recommended_delivery_mode"),
                             requested_by_slack_user_id=requested_by_slack_user_id,
                             effective_slack_user_id=effective_slack_user_id,
+                            identity_revision=price_workflow_generation["identity_revision"],
                         ),
                     )
                 except Exception as update_error:
                     print(f"⚠️ Failed to update delivery-mode prompt: {update_error}")
             elif result.get("job_id") or result.get("run_id"):
-                _remember_content_thread_context(
+                job_id = result.get("job_id") or result.get("run_id")
+                if not get_agent().remember_thread_context_if_generation(
                     reply_channel,
                     reply_thread_ts,
-                    domain,
-                    "research",
-                    active_job_id=result.get("job_id") or result.get("run_id"),
-                    requested_by_slack_user_id=requested_by_slack_user_id,
-                    effective_slack_user_id=effective_slack_user_id,
-                )
-                asyncio.create_task(_watch_content_factory_quiet_run(result.get("job_id") or result.get("run_id")))
+                    expected_generation=price_workflow_generation,
+                    domain=domain,
+                    workflow="research",
+                    active_job_id=job_id,
+                ):
+                    return _stale_content_factory_follow_up_response(
+                        _build_confirm_topic_follow_up(result, default_domain=domain),
+                    )
+                asyncio.create_task(_watch_content_factory_quiet_run(job_id))
         except Exception as e:
             print(f"❌ Failed to trigger article discovery: {e}")
             post_message(
@@ -9135,16 +9447,24 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                 request_source=CONTENT_FACTORY_REQUEST_SOURCE,
             )
             if result.get("job_id") or result.get("run_id"):
-                _remember_content_thread_context(
+                next_job_id = result.get("job_id") or result.get("run_id")
+                if not get_agent().remember_thread_context_if_generation(
                     action_context.reply_channel,
                     action_context.reply_thread_ts,
-                    domain,
-                    "awaiting_delivery_mode",
-                    active_job_id=result.get("job_id") or result.get("run_id"),
-                    requested_by_slack_user_id=requested_by_slack_user_id,
-                    effective_slack_user_id=effective_slack_user_id,
-                )
-                asyncio.create_task(_watch_content_factory_quiet_run(result.get("job_id") or result.get("run_id")))
+                    expected_generation=_content_factory_action_generation(action_context),
+                    domain=domain,
+                    workflow="awaiting_delivery_mode",
+                    active_job_id=next_job_id,
+                ):
+                    return JSONResponse(status_code=200, content={
+                        "response_type": "ephemeral",
+                        "text": (
+                            "The delivery choice was applied to the earlier article request, "
+                            "but this thread now has a newer workflow. Its ownership and job "
+                            "were left unchanged."
+                        ),
+                    })
+                asyncio.create_task(_watch_content_factory_quiet_run(next_job_id))
 
             selected_label = "content-only" if delivery_mode == "content_only" else "publish-via-code"
             return JSONResponse(status_code=200, content={
@@ -9857,18 +10177,23 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                 ),
             )
             print(f"✅ Topic confirmed for job {job_id}")
-            if _show_article_price_confirmation(result, channel_id=action_context.msg_channel, message_ts=action_context.msg_ts, thread_ts=(payload.get("message") or {}).get("thread_ts")):
+            if _show_article_price_confirmation(
+                result, channel_id=action_context.msg_channel, message_ts=action_context.msg_ts,
+                thread_ts=(payload.get("message") or {}).get("thread_ts"),
+                expected_generation=_content_factory_action_generation(action_context),
+            ):
                 return JSONResponse(status_code=200, content={})
             follow_up = _build_confirm_topic_follow_up(result)
-            _remember_content_thread_context(
+            action_generation = _content_factory_action_generation(action_context)
+            if not get_agent().remember_thread_context_if_generation(
                 action_context.reply_channel,
                 action_context.reply_thread_ts,
-                follow_up.get("domain"),
-                "awaiting_delivery_mode" if follow_up.get("requires_delivery_mode") else "write",
+                expected_generation=action_generation,
+                domain=follow_up.get("domain"),
+                workflow="awaiting_delivery_mode" if follow_up.get("requires_delivery_mode") else "write",
                 active_job_id=follow_up.get("active_job_id"),
-                requested_by_slack_user_id=requested_by_slack_user_id,
-                effective_slack_user_id=effective_slack_user_id,
-            )
+            ):
+                return _stale_content_factory_follow_up_response(follow_up)
 
             try:
                 from .slack_client import get_slack_client
@@ -9881,6 +10206,7 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                         recommended_delivery_mode=follow_up.get("recommended_delivery_mode"),
                         requested_by_slack_user_id=requested_by_slack_user_id,
                         effective_slack_user_id=effective_slack_user_id,
+                        identity_revision=action_generation["identity_revision"],
                     )
                     updated_text = f"Choose delivery mode for {follow_up['domain']}"
                 else:
@@ -9922,6 +10248,19 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                 requested_by_slack_user_id=requested_by_slack_user_id,
             )
             if recovered_follow_up:
+                action_generation = _content_factory_action_generation(action_context)
+                if not get_agent().remember_thread_context_if_generation(
+                    action_context.reply_channel,
+                    action_context.reply_thread_ts,
+                    expected_generation=action_generation,
+                    domain=recovered_follow_up.get("domain"),
+                    workflow=(
+                        "awaiting_delivery_mode"
+                        if recovered_follow_up.get("requires_delivery_mode") else "write"
+                    ),
+                    active_job_id=recovered_follow_up.get("active_job_id"),
+                ):
+                    return _stale_content_factory_follow_up_response(recovered_follow_up)
                 try:
                     from .slack_client import get_slack_client
 
@@ -9933,6 +10272,7 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
                             recommended_delivery_mode=recovered_follow_up.get("recommended_delivery_mode"),
                             requested_by_slack_user_id=requested_by_slack_user_id,
                             effective_slack_user_id=effective_slack_user_id,
+                            identity_revision=action_generation["identity_revision"],
                         )
                         updated_text = f"Choose delivery mode for {recovered_follow_up['domain']}"
                     else:

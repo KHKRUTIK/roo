@@ -9,12 +9,13 @@ on:
         type: string
         default: validation/f04-linux
       test_mode:
-        description: Run the focused signed delegation regression or the full suite
+        description: Run focused, fail-fast full, or non-fail-fast diagnostic suites
         required: true
         type: choice
         options:
           - full
           - focused
+          - diagnostic
         default: full
 
 permissions:
@@ -153,3 +154,107 @@ jobs:
           python -m pytest ../tests/community/test_room.py -q
           python -m pytest ../tests/community/test_watch.py -q
           python -m pytest ../tests/community/test_week.py -q
+
+
+      - name: Run F04 diagnostic regressions (collect all failures)
+        if: ${{ inputs.test_mode == 'diagnostic' }}
+        working-directory: roo-standalone
+        env:
+          DEBUG: "false"
+          PYTHONUTF8: "1"
+          SLACK_BOT_TOKEN: test
+          SLACK_SIGNING_SECRET: test
+          OPENAI_API_KEY: test
+          FOUNDER_TOOLS_LINK_ORIGINS: https://mlai.au
+        run: |
+          set -uo pipefail
+          diagnostic_labels=()
+          diagnostic_statuses=()
+          passed=0
+          failed=0
+
+          run_pytest() {
+            local label="$1"
+            shift
+            local status
+            printf '\n=== Running %s ===\n' "$label"
+            if python -m pytest "$@"; then
+              status=0
+              passed=$((passed + 1))
+            else
+              status=$?
+              failed=$((failed + 1))
+            fi
+            diagnostic_labels+=("$label")
+            diagnostic_statuses+=("$status")
+            printf '=== Finished %s (exit %s) ===\n' "$label" "$status"
+          }
+
+          run_pytest 'tests/roo/test_content_factory_callback_security.py' ../tests/roo/test_content_factory_callback_security.py -q
+          run_pytest 'tests/roo/test_surface_security.py' ../tests/roo/test_surface_security.py -q
+          run_pytest 'tests/roo/test_ai_security.py' ../tests/roo/test_ai_security.py -q
+          run_pytest 'tests/roo/test_article_price_consent.py, tests/roo/test_content_factory_article_flow.py, tests/roo/test_chat_actions.py' ../tests/roo/test_article_price_consent.py ../tests/roo/test_content_factory_article_flow.py ../tests/roo/test_chat_actions.py -q
+          run_pytest 'tests/roo/test_slack_security.py' ../tests/roo/test_slack_security.py -q
+          run_pytest 'tests/roo/test_skill_execution_behaviors.py, tests/roo/test_skill_executor_classes.py' ../tests/roo/test_skill_execution_behaviors.py ../tests/roo/test_skill_executor_classes.py -q
+          run_pytest 'tests/roo/test_agent_routing.py' ../tests/roo/test_agent_routing.py -q
+          run_pytest 'tests/roo/test_backend_identity.py' ../tests/roo/test_backend_identity.py -q
+          run_pytest 'tests/roo/test_agent_router_v2_wiring.py' ../tests/roo/test_agent_router_v2_wiring.py -q
+          run_pytest 'tests/roo/test_router_v2.py' ../tests/roo/test_router_v2.py -q
+          run_pytest 'tests/roo/test_prompt_trust_boundaries.py' ../tests/roo/test_prompt_trust_boundaries.py -q
+          run_pytest 'tests/roo/test_bridge_mentions.py' ../tests/roo/test_bridge_mentions.py -q
+          run_pytest 'tests/roo/test_chat_dm_routing.py' ../tests/roo/test_chat_dm_routing.py -q
+          run_pytest 'tests/roo/test_internal_mentions.py' ../tests/roo/test_internal_mentions.py -q
+          run_pytest 'tests/roo/test_meeting_room_actions.py' ../tests/roo/test_meeting_room_actions.py -q -k test_shutdown_drain_waits_for_retained_action
+          run_pytest 'tests/roo/test_community_chat_trial.py' ../tests/roo/test_community_chat_trial.py -q
+          run_pytest 'tests/roo/test_community_thread_history.py' ../tests/roo/test_community_thread_history.py -q
+          run_pytest 'tests/roo/test_conversation_snapshot.py' ../tests/roo/test_conversation_snapshot.py -q
+          run_pytest 'tests/roo/test_room_integration.py' ../tests/roo/test_room_integration.py -q
+          run_pytest 'tests/roo/test_contextual_addressing.py' ../tests/roo/test_contextual_addressing.py -q
+          run_pytest 'tests/roo/test_conversation_replies.py' ../tests/roo/test_conversation_replies.py -q
+          run_pytest 'tests/roo/test_points_flex.py' ../tests/roo/test_points_flex.py -q
+          run_pytest 'tests/roo/test_thread_awards.py' ../tests/roo/test_thread_awards.py -q
+          run_pytest 'tests/roo/test_points_confirmation_delivery.py' ../tests/roo/test_points_confirmation_delivery.py -q
+          run_pytest 'tests/roo/test_chat_points_awards.py' ../tests/roo/test_chat_points_awards.py -q
+          run_pytest 'tests/roo/test_slack_award_results.py' ../tests/roo/test_slack_award_results.py -q
+          run_pytest 'tests/roo/test_points_claims.py' ../tests/roo/test_points_claims.py -q
+          run_pytest 'tests/roo/test_points_requests.py' ../tests/roo/test_points_requests.py -q
+          run_pytest 'tests/roo/test_points_admin_authorization.py' ../tests/roo/test_points_admin_authorization.py -q
+          run_pytest 'tests/roo/test_boost_intent.py' ../tests/roo/test_boost_intent.py -q
+          run_pytest 'tests/roo/test_boost_moderation.py' ../tests/roo/test_boost_moderation.py -q
+          run_pytest 'tests/community/test_backfill.py' ../tests/community/test_backfill.py -q
+          run_pytest 'tests/community/test_banter.py' ../tests/community/test_banter.py -q
+          run_pytest 'tests/community/test_citations.py' ../tests/community/test_citations.py -q
+          run_pytest 'tests/community/test_feedback.py' ../tests/community/test_feedback.py -q
+          run_pytest 'tests/community/test_followup.py' ../tests/community/test_followup.py -q
+          run_pytest 'tests/community/test_hermes_admission.py' ../tests/community/test_hermes_admission.py -q
+          run_pytest 'tests/community/test_hermes_network.py' ../tests/community/test_hermes_network.py -q
+          run_pytest 'tests/community/test_hermes_packaging.py' ../tests/community/test_hermes_packaging.py -q
+          run_pytest 'tests/community/test_hermes_quota.py' ../tests/community/test_hermes_quota.py -q
+          run_pytest 'tests/community/test_hermes_runner.py' ../tests/community/test_hermes_runner.py -q
+          run_pytest 'tests/community/test_hermes_storage.py' ../tests/community/test_hermes_storage.py -q
+          run_pytest 'tests/community/test_hermes_worker.py' ../tests/community/test_hermes_worker.py -q
+          run_pytest 'tests/community/test_history.py' ../tests/community/test_history.py -q
+          run_pytest 'tests/community/test_inbox.py' ../tests/community/test_inbox.py -q
+          run_pytest 'tests/community/test_intake.py' ../tests/community/test_intake.py -q
+          run_pytest 'tests/community/test_native.py' ../tests/community/test_native.py -q
+          run_pytest 'tests/community/test_participation.py' ../tests/community/test_participation.py -q
+          run_pytest 'tests/community/test_recall.py' ../tests/community/test_recall.py -q
+          run_pytest 'tests/community/test_review.py' ../tests/community/test_review.py -q
+          run_pytest 'tests/community/test_rollout.py' ../tests/community/test_rollout.py -q
+          run_pytest 'tests/community/test_room.py' ../tests/community/test_room.py -q
+          run_pytest 'tests/community/test_watch.py' ../tests/community/test_watch.py -q
+          run_pytest 'tests/community/test_week.py' ../tests/community/test_week.py -q
+
+          if (( ${#diagnostic_labels[@]} != 54 )); then
+            printf 'Expected 54 pytest invocations, recorded %s\n' "${#diagnostic_labels[@]}" >&2
+            exit 2
+          fi
+          printf '\n=== Ordered diagnostic summary: %s passed, %s failed out of %s ===\n' \
+            "$passed" "$failed" "${#diagnostic_labels[@]}"
+          for index in "${!diagnostic_labels[@]}"; do
+            printf '%02d. exit=%s %s\n' \
+              "$((index + 1))" "${diagnostic_statuses[index]}" "${diagnostic_labels[index]}"
+          done
+          if (( failed > 0 )); then
+            exit 1
+          fi

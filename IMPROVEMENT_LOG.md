@@ -6,6 +6,18 @@ are labelled as such.
 
 ## 2026-12-16
 
+- Reconciled the 43 Run #19 failures: repaired saved-generation pricing and
+  topic fixtures, restored actual RooAgent state in four callback fixtures,
+  fixed a progress-helper generation argument and stale-result expectations,
+  and fenced `write_first_article` before submission and after awaits so an
+  accepted job cannot be lost or replace a newer workflow. Windows/Python
+  3.11.9 checks passed for skill executor classes (38) and backend client
+  (107). Price-consent had 53 passing cases; its remaining 49 collection or
+  import failures, along with article-flow, callback integration, router
+  wiring and internal-mention integration cases, are blocked by Unix-only
+  `fcntl`. The Run #19 fixes still require Linux regression execution; no
+  Linux pass is claimed.
+
 - Preserve signed Content Factory confirmation action and declared arguments in
   trusted callback context, bypassing a second model route only after callback
   authentication, owner/location checks and strict schema validation. Make

@@ -102,7 +102,7 @@ def _load_agent_thread_context_type():
     return namespace["RooAgentThreadContextUnderTest"]
 
 
-def bind(card, **overrides):
+def bind(card, *, identity_revision=1, **overrides):
     pricing.bind_confirmation_card(card["blocks"], text=card["message"], **{**ORIGIN, **overrides})
     record = pricing._confirmations[token(card)]
     payload = record["payload"]
@@ -110,8 +110,24 @@ def bind(card, **overrides):
     effective = payload.get("effective_slack_user_id") or payload.get("slack_user_id")
     pricing.bind_confirmation_workflow_generation(
         [token(card)], requested_by_slack_user_id=requester,
-        effective_slack_user_id=effective, identity_revision=1,
+        effective_slack_user_id=effective, identity_revision=identity_revision,
     )
+
+
+def _agent_with_workflow_identity(requester, effective, *, thread_ts="111.222", revision=1):
+    from threading import RLock
+    from roo.agent import RooAgent
+
+    agent = object.__new__(RooAgent)
+    agent._thread_skill_context = {}
+    agent._thread_context_lock = RLock()
+    for _ in range(revision):
+        agent.remember_thread_context(
+            "content-factory", "C123", thread_ts,
+            requested_by_slack_user_id=requester,
+            effective_slack_user_id=effective,
+        )
+    return agent
 
 
 @pytest.fixture(autouse=True)
@@ -244,6 +260,8 @@ async def test_slack_price_change_requires_another_click_and_keeps_request_key(m
     monkeypatch.setattr(slack_client, "get_slack_app_identity", lambda: {"team_id": "TMLAI", "user_id": "UROO"})
     monkeypatch.setattr(main, "get_settings", lambda: SimpleNamespace(MLAI_BACKEND_URL="https://backend.test", ROO_API_KEY="test"))
     message = {"user": "UROO", "ts": "111.222", "text": card["message"], "blocks": deepcopy(card["blocks"])}
+    agent = _agent_with_workflow_identity("UFOUNDER", "UFOUNDER")
+    monkeypatch.setattr(main, "get_agent", lambda: agent)
 
     def update_message(**kwargs):
         text = kwargs["text"]
@@ -297,11 +315,13 @@ async def test_all_topic_buttons_display_quote_before_submission(monkeypatch, ac
     monkeypatch.setattr(mlai_backend, "MLAIBackendClient", lambda **kwargs: client)
     monkeypatch.setattr(slack_client, "get_slack_app_identity", lambda: {"team_id": "TMLAI", "user_id": "UROO"})
     monkeypatch.setattr(main, "get_settings", lambda: SimpleNamespace(MLAI_BACKEND_URL="https://backend.test", ROO_API_KEY="test"))
-    monkeypatch.setattr(main, "get_agent", lambda: SimpleNamespace(get_thread_context=lambda *args: {
-        "requested_by_slack_user_id": "UFOUNDER", "effective_slack_user_id": "UFOUNDER",
-    }))
+    agent = _agent_with_workflow_identity("UFOUNDER", "UFOUNDER", revision=1)
+    monkeypatch.setattr(main, "get_agent", lambda: agent)
     update = Mock(return_value={"ok": True, "channel": "C123", "ts": "111.222"})
-    monkeypatch.setattr(slack_client, "get_slack_client", lambda: SimpleNamespace(chat_update=update))
+    monkeypatch.setattr(slack_client, "get_slack_client", lambda: SimpleNamespace(
+        chat_update=update,
+        chat_postMessage=Mock(return_value={"ok": True, "channel": "C123", "ts": "111.222"}),
+    ))
     watchdog = Mock()
     monkeypatch.setattr(main, "_maybe_schedule_content_factory_watchdog", watchdog)
     action = {"action_id": action_id, "value": "confirm:AI:job-7"}
@@ -403,6 +423,11 @@ async def test_delivered_card_content_is_verified_for_slack_and_chat(monkeypatch
     from roo.chat_actions import action_digest, handle_chat_action
     from fastapi import HTTPException
 
+    workflow_thread = thread_ts or "111.222"
+    agent = _agent_with_workflow_identity(
+        "UFOUNDER", "UFOUNDER", thread_ts=workflow_thread,
+    )
+    monkeypatch.setattr(main, "get_agent", lambda: agent)
     client, calls = setup_client(monkeypatch, [
         (200, {"costPoints": 12}), (200, {"status": "confirmed", "job_id": "article-1"}),
     ])
@@ -435,8 +460,17 @@ async def test_delivered_card_content_is_verified_for_slack_and_chat(monkeypatch
     monkeypatch.setattr(slack_client, "get_slack_app_identity", lambda: {"team_id": "TMLAI", "user_id": "UROO"})
     # This is the real shared posting boundary used by normal agent replies
     # and internal Chat mentions, with only Slack's transport mocked.
-    slack_client.post_message("C123", card["message"], thread_ts=thread_ts, blocks=card["blocks"])
+    delivery = slack_client.post_message(
+        "C123", card["message"], thread_ts=thread_ts, blocks=card["blocks"],
+    )
     origin = {**ORIGIN, "thread_ts": thread_ts or "111.222"}
+    from roo.skills.contracts import ContentFactoryConfirmationBinding
+    assert delivery["ok"] is True
+    assert agent.establish_delivered_confirmation(ContentFactoryConfirmationBinding(
+        channel_id="C123", thread_ts=origin["thread_ts"],
+        requested_by_slack_user_id="UFOUNDER", effective_slack_user_id="UFOUNDER",
+        expected_identity_revision=1, price_confirmation_tokens=(token(card),),
+    )) is True
     saved = pricing.get_confirmation(token(card), "UFOUNDER", **origin)
     assert saved["origin"] == origin
     if change == "price":
@@ -576,12 +610,10 @@ async def test_explicit_original_source_key_is_forwarded_without_rewriting(monke
 async def test_both_click_snapshot_and_fresh_source_must_match_saved_card(monkeypatch, changed_snapshot):
     from roo import main, slack_client
 
-    monkeypatch.setattr(main, "get_agent", lambda: SimpleNamespace(get_thread_context=lambda *args: {
-        "requested_by_slack_user_id": "UFOUNDER", "effective_slack_user_id": "UFOUNDER",
-        "identity_revision": 5,
-    }))
+    agent = _agent_with_workflow_identity("UFOUNDER", "UFOUNDER", revision=5)
+    monkeypatch.setattr(main, "get_agent", lambda: agent)
     card = pricing.create_confirmation("/api/v1/content/generate", {"slack_user_id": "UFOUNDER"}, 12)
-    bind(card)
+    bind(card, identity_revision=5)
     clicked = {"user": "UROO", "ts": "111.222", "text": card["message"], "blocks": deepcopy(card["blocks"])}
     source = deepcopy(clicked)
     changed = clicked if changed_snapshot == "clicked" else source

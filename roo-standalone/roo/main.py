@@ -5743,6 +5743,9 @@ async def content_factory_callback(
                 requested_by_slack_user_id=requested_by_slack_user_id,
                 effective_slack_user_id=effective_slack_user_id,
             )
+            scaffold_workflow_generation = _saved_content_factory_generation(
+                channel_id, thread_ts,
+            )
 
             if already_exists:
                 detail_lines = []
@@ -5825,6 +5828,9 @@ async def content_factory_callback(
                                         channel_id=channel_id,
                                         thread_ts=thread_ts,
                                         client_request_id=client_request_id,
+                                        **({
+                                            "identity_revision": scaffold_workflow_generation["identity_revision"]
+                                        } if scaffold_workflow_generation else {}),
                                     )
                                 ),
                                 "action_id": "write_first_article"
@@ -9045,6 +9051,13 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
         msg_ts = action_context.msg_ts
         reply_channel = action_context.reply_channel
         reply_thread_ts = action_context.reply_thread_ts
+        expected_generation = _content_factory_action_generation(action_context)
+        if not _content_factory_generation_is_current(
+            reply_channel, reply_thread_ts, expected_generation,
+        ):
+            # Signed button claims can identify a legacy nondelegated requester,
+            # but only saved workflow state authorizes a backend write.
+            return _content_factory_action_denied_response(CONTENT_FACTORY_STALE_ACTION_TEXT)
 
         print(f"✍️ User {user_id} requested first article for {domain}")
 
@@ -9080,6 +9093,12 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
             slack_info = get_user_info(requested_by_slack_user_id or user_id)
             real_name = str(slack_info.get("real_name") or "").strip()
             name_parts = real_name.split(" ", 1) if real_name else []
+            # User-info lookup is synchronous but may take time; recheck the
+            # generation at the actual backend submission boundary as well.
+            if not _content_factory_generation_is_current(
+                reply_channel, reply_thread_ts, expected_generation,
+            ):
+                return _content_factory_action_denied_response(CONTENT_FACTORY_STALE_ACTION_TEXT)
             result = await backend_client.trigger_article_generation(
                 slack_user_id=effective_slack_user_id or user_id,
                 domain=domain,
@@ -9108,18 +9127,21 @@ async def _handle_slack_action_payload(request: Request, payload: dict):
             print(f"✅ Article generation triggered for {domain}: {result}")
             if result.get("job_id") or result.get("run_id"):
                 job_id = result.get("job_id") or result.get("run_id")
-                if not get_agent().remember_thread_context_if_generation(
+                generation_is_current = get_agent().remember_thread_context_if_generation(
                     reply_channel,
                     reply_thread_ts,
-                    expected_generation=_content_factory_action_generation(action_context),
+                    expected_generation=expected_generation,
                     domain=domain,
                     workflow="write",
                     active_job_id=job_id,
-                ):
+                )
+                # Monitor a backend-accepted historical run even when a newer
+                # workflow won the thread-state fence during the request.
+                asyncio.create_task(_watch_content_factory_quiet_run(job_id))
+                if not generation_is_current:
                     return _stale_content_factory_follow_up_response(
                         _build_confirm_topic_follow_up(result, default_domain=domain),
                     )
-                asyncio.create_task(_watch_content_factory_quiet_run(job_id))
         except Exception as e:
             print(f"❌ Failed to trigger article generation: {e}")
             import traceback

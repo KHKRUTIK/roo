@@ -22,6 +22,22 @@ main_module = importlib.import_module("roo.main")
 SkillExecutor = executor_module.SkillExecutor
 from roo.skills.contracts import ContentFactoryCallbackContext
 
+
+def _content_factory_agent_with_identity(requester, effective=None, *, channel="C123", thread="111.222"):
+    from threading import RLock
+    from roo.agent import RooAgent
+
+    effective = effective or requester
+    agent = object.__new__(RooAgent)
+    agent._thread_skill_context = {}
+    agent._thread_context_lock = RLock()
+    agent.remember_thread_context(
+        "content-factory", channel, thread,
+        requested_by_slack_user_id=requester,
+        effective_slack_user_id=effective,
+    )
+    return agent
+
 @pytest.fixture(autouse=True)
 def reset_roo_pending_state():
     main_module._pending_intents.clear()
@@ -2359,6 +2375,9 @@ def test_article_research_best_action_triggers_backend_with_client_request_id(mo
     async def fake_watchdog(job_id):
         scheduled_job_ids.append(job_id)
 
+    agent = _content_factory_agent_with_identity("U05QPB483K9")
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
+
     monkeypatch.setattr(
         main_module,
         "get_settings",
@@ -2384,13 +2403,15 @@ def test_article_research_best_action_triggers_backend_with_client_request_id(mo
             "image_192": "https://avatar.test/sam.png",
         },
     )
-    monkeypatch.setattr(
-        main_module,
-        "_remember_content_thread_context",
-        lambda channel_id, thread_ts, domain, workflow, **kwargs: remembered_context.append(
+    original_remember_content_context = main_module._remember_content_thread_context
+    def remember_content_context(channel_id, thread_ts, domain, workflow, **kwargs):
+        remembered_context.append(
             (channel_id, thread_ts, domain, workflow, kwargs.get("active_job_id"))
-        ),
-    )
+        )
+        return original_remember_content_context(
+            channel_id, thread_ts, domain, workflow, **kwargs,
+        )
+    monkeypatch.setattr(main_module, "_remember_content_thread_context", remember_content_context)
     monkeypatch.setattr(main_module, "_watch_content_factory_quiet_run", fake_watchdog)
     monkeypatch.setattr(main_module, "post_message", lambda *args, **kwargs: posted_messages.append((args, kwargs)))
     monkeypatch.setattr(main_module, "start_slack_action", asyncio.create_task)
@@ -2454,6 +2475,7 @@ def test_article_research_best_action_triggers_backend_with_client_request_id(mo
         }
     ]
     assert scheduled_job_ids == ["job-123"]
+    assert agent.get_thread_context("C123", "111.222")["active_job_id"] == "job-123"
 
 
 def test_article_research_best_action_preserves_explicit_delivery_mode(monkeypatch):
@@ -2647,7 +2669,7 @@ def test_select_article_delivery_mode_action_queues_run(monkeypatch):
     assert stale_response.status_code == 200
     stale_body = json.loads(stale_response.body.decode())
     assert stale_body["response_type"] == "ephemeral"
-    assert "stale" in stale_body["text"].lower() or "newer workflow" in stale_body["text"].lower()
+    assert stale_body["text"] == main_module.CONTENT_FACTORY_STALE_ACTION_TEXT
     assert len(delivery_mode_calls) == 1
     current = agent.get_thread_context("C123", "111.222")
     assert current["active_job_id"] == "job-new-workflow"
@@ -2657,7 +2679,6 @@ def test_select_article_delivery_mode_action_queues_run(monkeypatch):
 @pytest.mark.asyncio
 async def test_maybe_attach_content_factory_progress_remembers_active_job_id(monkeypatch):
     attach_calls = []
-    remembered_context = []
 
     class FakeAttachClient:
         def __init__(self, *args, **kwargs):
@@ -2677,15 +2698,14 @@ async def test_maybe_attach_content_factory_progress_remembers_active_job_id(mon
         ),
     )
     monkeypatch.setattr(backend_module, "MLAIBackendClient", FakeAttachClient)
-    monkeypatch.setattr(
-        main_module,
-        "get_agent",
-        lambda: SimpleNamespace(
-            remember_thread_context=lambda *args, **kwargs: remembered_context.append(
-                {"args": args, "kwargs": kwargs}
-            )
-        ),
-    )
+    agent = _content_factory_agent_with_identity("UA")
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
+    saved = agent.get_thread_context("C123", "111.222")
+    expected_generation = {
+        key: saved[key] for key in (
+            "requested_by_slack_user_id", "effective_slack_user_id", "identity_revision",
+        )
+    }
 
     await main_module._maybe_attach_content_factory_progress(
         {
@@ -2696,6 +2716,7 @@ async def test_maybe_attach_content_factory_progress_remembers_active_job_id(mon
         {"ts": "222.333"},
         channel_id="C123",
         thread_ts="111.222",
+        expected_generation=expected_generation,
     )
 
     assert attach_calls == [
@@ -2708,16 +2729,7 @@ async def test_maybe_attach_content_factory_progress_remembers_active_job_id(mon
             "request_source": "roo_slackbot",
         }
     ]
-    assert remembered_context == [
-        {
-            "args": ("content-factory", "C123", "111.222"),
-            "kwargs": {
-                "domain": "birdpsychology.com.au",
-                "workflow": "write",
-                "active_job_id": "job-123",
-            },
-        }
-    ]
+    assert agent.get_thread_context("C123", "111.222")["active_job_id"] == "job-123"
 
 
 def test_write_first_article_action_generates_client_request_id_when_missing(monkeypatch):
@@ -2754,7 +2766,8 @@ def test_write_first_article_action_generates_client_request_id_when_missing(mon
         ),
     )
     monkeypatch.setattr(backend_module, "MLAIBackendClient", FakeTriggerClient)
-    monkeypatch.setattr(main_module, "_remember_content_thread_context", lambda *args, **kwargs: None)
+    agent = _content_factory_agent_with_identity("U05QPB483K9")
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
     monkeypatch.setattr(
         slack_client_module,
         "get_slack_client",
@@ -2791,6 +2804,7 @@ def test_write_first_article_action_generates_client_request_id_when_missing(mon
                         "slack_user_id": "U05QPB483K9",
                         "channel_id": "C123",
                         "thread_ts": "111.222",
+                        "identity_revision": 1,
                     }
                 ),
             }
@@ -2812,6 +2826,142 @@ def test_write_first_article_action_generates_client_request_id_when_missing(mon
     assert trigger_calls[0]["client_request_id"].startswith("content-factory-")
     assert trigger_calls[0]["request_source"] == "roo_slackbot"
     assert scheduled_job_ids == ["job-123"]
+    assert agent.get_thread_context("C123", "111.222")["active_job_id"] == "job-123"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effective_user", ["U05QPB483K9", "UTARGET"])
+async def test_write_first_article_without_saved_generation_rejects_before_backend_write(
+    monkeypatch, effective_user,
+):
+    from threading import RLock
+    from roo.agent import RooAgent
+
+    trigger_calls = []
+    updates = []
+
+    class FakeTriggerClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def trigger_article_generation(self, **kwargs):
+            trigger_calls.append(kwargs)
+            return {"job_id": "job-untrusted"}
+
+    agent = object.__new__(RooAgent)
+    agent._thread_skill_context = {}
+    agent._thread_context_lock = RLock()
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
+    monkeypatch.setattr(main_module, "get_settings", lambda: SimpleNamespace(
+        MLAI_BACKEND_URL="http://127.0.0.1:8001", ROO_API_KEY="test", MLAI_API_KEY="test",
+    ))
+    monkeypatch.setattr(backend_module, "MLAIBackendClient", FakeTriggerClient)
+    monkeypatch.setattr(slack_client_module, "get_user_info", lambda user_id: {"real_name": "Test User"})
+    monkeypatch.setattr(slack_client_module, "get_slack_client", lambda: SimpleNamespace(
+        chat_update=lambda **kwargs: updates.append(kwargs),
+    ))
+    monkeypatch.setattr(main_module, "post_message", lambda *args, **kwargs: None)
+
+    payload = {
+        "user": {"id": "U05QPB483K9"}, "channel": {"id": "C123"},
+        "message": {"ts": "111.222", "thread_ts": "111.222", "text": "Ready to write?"},
+        "actions": [{
+            "action_id": "write_first_article",
+            "value": json.dumps({
+                "domain": "example.com",
+                "requested_by_slack_user_id": "U05QPB483K9",
+                "effective_slack_user_id": effective_user,
+                "channel_id": "C123", "thread_ts": "111.222",
+            }),
+        }],
+    }
+
+    class FakeRequest:
+        async def form(self):
+            return {"payload": json.dumps(payload)}
+
+    response = await main_module.slack_actions(FakeRequest())
+
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["response_type"] == "ephemeral"
+    assert body["text"] == main_module.CONTENT_FACTORY_STALE_ACTION_TEXT
+    assert trigger_calls == []
+    assert updates == []
+    assert agent.get_thread_context("C123", "111.222") is None
+
+
+@pytest.mark.asyncio
+async def test_accepted_write_response_cannot_overwrite_newer_workflow(monkeypatch):
+    agent = _content_factory_agent_with_identity("UA")
+    trigger_started = asyncio.Event()
+    finish_trigger = asyncio.Event()
+    trigger_calls = []
+    watched_jobs = []
+    updates = []
+
+    class SlowTriggerClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def trigger_article_generation(self, **kwargs):
+            trigger_calls.append(kwargs)
+            trigger_started.set()
+            await finish_trigger.wait()
+            return {"job_id": "accepted-old-job"}
+
+    async def watch_job(job_id):
+        watched_jobs.append(job_id)
+
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
+    monkeypatch.setattr(main_module, "get_settings", lambda: SimpleNamespace(
+        MLAI_BACKEND_URL="http://127.0.0.1:8001", ROO_API_KEY="test", MLAI_API_KEY="test",
+    ))
+    monkeypatch.setattr(backend_module, "MLAIBackendClient", SlowTriggerClient)
+    monkeypatch.setattr(slack_client_module, "get_user_info", lambda user_id: {"real_name": "Test User"})
+    monkeypatch.setattr(slack_client_module, "get_slack_client", lambda: SimpleNamespace(
+        chat_update=lambda **kwargs: updates.append(kwargs),
+    ))
+    monkeypatch.setattr(main_module, "_watch_content_factory_quiet_run", watch_job)
+    monkeypatch.setattr(main_module, "post_message", lambda *args, **kwargs: None)
+    payload = {
+        "user": {"id": "UA"}, "channel": {"id": "C123"},
+        "message": {"ts": "111.222", "thread_ts": "111.222", "text": "Ready to write?"},
+        "actions": [{
+            "action_id": "write_first_article",
+            "value": json.dumps({
+                "domain": "old.example", "requested_by_slack_user_id": "UA",
+                "effective_slack_user_id": "UA", "identity_revision": 1,
+                "channel_id": "C123", "thread_ts": "111.222",
+            }),
+        }],
+    }
+
+    class FakeRequest:
+        async def form(self):
+            return {"payload": json.dumps(payload)}
+
+    request_task = asyncio.create_task(main_module.slack_actions(FakeRequest()))
+    await asyncio.wait_for(trigger_started.wait(), timeout=5)
+    agent.remember_thread_context(
+        "content-factory", "C123", "111.222", domain="new.example",
+        workflow="research", active_job_id="new-job",
+        requested_by_slack_user_id="UB", effective_slack_user_id="UB",
+    )
+    newer = agent.get_thread_context("C123", "111.222")
+    finish_trigger.set()
+    response = await request_task
+    await asyncio.sleep(0)
+
+    assert response.status_code == 200
+    assert json.loads(response.body)["response_type"] == "ephemeral"
+    assert len(trigger_calls) == 1
+    assert [item["job_id"] for item in watched_jobs] == ["accepted-old-job"]
+    current = agent.get_thread_context("C123", "111.222")
+    assert current["requested_by_slack_user_id"] == "UB"
+    assert current["active_job_id"] == newer["active_job_id"] == "new-job"
+    assert current["identity_revision"] == newer["identity_revision"] == 2
+    assert len(updates) == 1  # Only the pre-submit status update; no stale follow-up replaced B's card.
 
 
 def test_scaffold_confirm_action_approves_scan_run_and_requeues_pending_write(monkeypatch):
@@ -3789,6 +3939,9 @@ def test_confirm_content_factory_action_resumes_original_request(monkeypatch):
     resumed_events = []
     posted_messages = []
 
+    agent = _content_factory_agent_with_identity("U05QPB483K9")
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
+
     def capture_task(coro):
         try:
             coro.send(None)
@@ -3866,7 +4019,7 @@ async def test_publish_content_pr_action_updates_message_and_resumes_publish_flo
     updated_messages = []
 
     async def fake_handle_mention(event, *, callback_context=None):
-        callback_context.publish_submission.submitted = True
+        callback_context.publish_submission.mark_accepted("publish-job-456")
         resumed_events.append({
             **event,
             "callback_context": callback_context,
@@ -4728,8 +4881,10 @@ async def test_executor_surfaces_price_confirmation_without_reporting_a_started_
         skill=None, text="write about AI", params={"domain": "mlai.au", "topic": "AI"},
         user_id="U05QPB483K9", channel_id=None, thread_ts=None,
     )
-    assert result == {key: value for key, value in card.items()
-                      if key != "workflow_confirmation_pending"}
+    expected = {key: value for key, value in card.items()
+                if key != "workflow_confirmation_pending"}
+    expected["workflow_confirmation_pending"] = False
+    assert result == expected
     assert "content_factory_progress_job_id" not in result.get("data", {})
 
 
@@ -4808,6 +4963,7 @@ def test_scaffold_prerequisite_card_delivery_transfers_owner_only_after_success(
             skill="content-factory", action="scaffold", params={"domain": "example.com"},
         )
     monkeypatch.setattr(RooAgent, "_route_v2", route)
+    monkeypatch.setattr(main_module, "get_agent", lambda: agent)
     monkeypatch.setattr("roo.agent.get_settings", lambda: SimpleNamespace(
         ROUTER_V2="on", ROUTER_MODEL="test",
     ))

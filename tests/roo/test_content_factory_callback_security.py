@@ -446,6 +446,18 @@ async def test_real_publish_handoff_retries_after_second_verification_failure(
     from roo.skills.executor import SkillExecutor
 
     executor, backend = publish_executor
+    from roo.skills.contracts import ContentFactoryCallbackContext, PublishSubmissionState
+
+    # Observe the real SkillRequest handoff without replacing executor behavior.
+    observed_contexts = []
+    execute_content_factory = executor.execute
+
+    async def observe_real_request(request):
+        observed_contexts.append(request.callback_context)
+        return await execute_content_factory(request)
+
+    monkeypatch.setattr(executor, "execute", observe_real_request)
+
     agent = object.__new__(RooAgent)
     agent.skills = [content_skill()]
     agent.skill_executor = SkillExecutor(executors={"content-factory": executor})
@@ -507,6 +519,10 @@ async def test_real_publish_handoff_retries_after_second_verification_failure(
     first = await callback.code.dispatch(callback.payload, "UOWNER")
     assert first.status_code == 200
     assert resolutions == 2
+    assert len(observed_contexts) == 1
+    assert isinstance(observed_contexts[0], ContentFactoryCallbackContext)
+    assert isinstance(observed_contexts[0].publish_submission, PublishSubmissionState)
+    assert observed_contexts[0].publish_submission.outcome == "not_started"
     backend.publish_article_as_pr.assert_not_awaited()
     callback.receipt_store.release.assert_called_once_with(
         callback.receipt_store.claim_lease.call_args.args[0], claim_token=1.0,
@@ -534,7 +550,12 @@ async def test_real_publish_handoff_retries_after_second_verification_failure(
     assert publish_call.args == ("source-job", "UOWNER")
     assert callable(publish_call.kwargs["on_request_started"])
     callback.update.assert_called_once()
-    callback_context = callback.resume.call_args.kwargs["callback_context"]
+    assert len(observed_contexts) == 2
+    callback_context = observed_contexts[-1]
+    assert isinstance(callback_context, ContentFactoryCallbackContext)
+    assert callback_context.requester_id == "UOWNER"
+    assert callback_context.job_id == "source-job"
+    assert isinstance(callback_context.publish_submission, PublishSubmissionState)
     updated_blocks = callback.update.call_args.kwargs["blocks"]
     remaining_publish_buttons = [
         element for block in updated_blocks if block.get("type") == "actions"
@@ -543,8 +564,13 @@ async def test_real_publish_handoff_retries_after_second_verification_failure(
     ]
     if publish_failure == "accepted":
         assert callback_context.publish_submission.outcome == "accepted"
+        assert callback_context.publish_submission.job_id == "child-job"
+        assert not remaining_publish_buttons
+        status_text = json.dumps(updated_blocks).lower()
+        assert "publishing this article as a draft pr" in status_text
     else:
         assert callback_context.publish_submission.outcome == "ambiguous"
+        assert callback_context.publish_submission.job_id is None
         assert not remaining_publish_buttons
         status_text = json.dumps(updated_blocks).lower()
         assert "unknown" in status_text
